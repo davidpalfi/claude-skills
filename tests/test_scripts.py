@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "plugins", "dev-workflow", "skills", "planning-coding-projects", "scripts")
 sys.path.insert(0, SCRIPTS)
 
-from dispatch import merge_backlogs  # noqa: E402
+from dispatch import AgentRun, command_parts, is_allowed, merge_backlogs  # noqa: E402
 
 
 def item(iid, status="ready", priority=1, depends_on=None, requirements=None, **extra):
@@ -608,7 +608,7 @@ class DispatchTest(ProjectTest):
         notes = p.status("T-001")["notes"]
         self.assertEqual(p.status("T-001")["status"], "blocked")
         self.assertIn("denied 2 command(s)", notes)
-        self.assertIn("`Bash: npm install`; `Bash: npx vitest`", notes)
+        self.assertIn("Not covered by an allow rule in .claude/settings.json: `npm install`, `npx vitest`.", notes)
         self.assertIn("denied 2 command(s)", r.stdout)
 
     def test_commands_denied_to_the_reviewer_are_noted_in_the_review(self):
@@ -641,10 +641,53 @@ class DispatchTest(ProjectTest):
         self.assertEqual(p.git("rev-parse", "HEAD").stdout, before)
         self.assertEqual(self.calls(), [])
 
+    def test_missing_claude_is_reported_before_anything_changes(self):
+        p = self.project([item("T-001")])
+        before = p.git("rev-parse", "HEAD").stdout
+        for extra in ((), ("--dry-run",)):
+            r = p.run("dispatch.py", "--claude", os.path.join(self.tmp, "no-such-claude"), *extra)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("Claude Code not found", r.stderr)
+        self.assertEqual(self.branches(p), ["main"])
+        self.assertEqual(p.git("rev-parse", "HEAD").stdout, before)
+
     def test_refuses_dirty_tree(self):
         p = self.project([item("T-001")])
         p.write("scratch.txt", "x")
         self.assertEqual(self.dispatch(p, "approve").returncode, 2)
+
+
+class DeniedCommandsTest(unittest.TestCase):
+    def test_splits_command_lines_into_simple_commands(self):
+        self.assertEqual(
+            command_parts("ls .venv >/dev/null 2>&1 || (python3 -m venv .venv && pip install -r r.txt); "
+                          "pytest -q 2>&1 | tail -2; echo \"a; b\""),
+            ["ls .venv", "python3 -m venv .venv", "pip install -r r.txt", "pytest -q", "tail -2", "echo a; b"])
+
+    def test_skips_heredoc_bodies(self):
+        self.assertEqual(command_parts("python3 - <<'EOF'\nimport os; os.remove('x')\nEOF\ngit diff --stat"),
+                         ["python3 -", "git diff --stat"])
+
+    def test_unparseable_line_gives_none(self):
+        self.assertIsNone(command_parts("echo 'unbalanced"))
+
+    def test_allow_rule_matching(self):
+        rules = ["git diff *", "python3 tools/workflow/*", "npm ci", "make:*"]
+        for part in ("git diff", "git diff main...HEAD", "python3 tools/workflow/trace.py", "npm ci", "make test"):
+            self.assertTrue(is_allowed(part, rules), part)
+        for part in ("git diffx", "npm ci --force", "python3 -c 1", "cat x"):
+            self.assertFalse(is_allowed(part, rules), part)
+        self.assertTrue(is_allowed("anything at all", ["*"]))
+
+    def test_note_names_only_the_parts_without_a_rule(self):
+        denials = [{"tool_name": "Bash", "tool_input": {"command": "git status; cat a.txt | tail -2; git status"}},
+                   {"tool_name": "Bash", "tool_input": {"command": "echo 'open"}},
+                   {"tool_name": "WebFetch", "tool_input": {"url": "https://example.com"}}]
+        run = AgentRun(0, json.dumps({"type": "result", "result": "", "permission_denials": denials}), "", "log")
+        note = run.denied_note("implementer", ["git status *"])
+        self.assertIn("denied 3 command(s)", note)
+        self.assertIn("`cat a.txt`, `tail -2`, `Bash: echo 'open`, `WebFetch`.", note)
+        self.assertNotIn("git status", note)
 
 
 class AgendaTest(ProjectTest):

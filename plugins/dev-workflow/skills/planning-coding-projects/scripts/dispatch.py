@@ -59,6 +59,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -120,6 +121,84 @@ TURN_LIMIT = re.compile(r"max[-_ ]turns|maximum number of turns", re.IGNORECASE)
 _MISSING = object()
 
 
+SEPARATORS = {";", "&&", "||", "|", "|&", "&", "\n", "(", ")", ";;"}
+REDIRECTS = {">", ">>", "<", "<<", "<<<", ">&", "<&", "&>", "&>>", ">|"}
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
+
+
+def command_parts(command):
+    """Split a shell command line into its simple commands, without redirections or heredoc bodies.
+
+    Returns None when the line can't be parsed (for example unbalanced quotes)."""
+    lines, kept, end = command.split("\n"), [], None
+    for line in lines:
+        if end is not None:
+            if line.strip() == end:
+                end = None
+            continue
+        kept.append(line)
+        m = HEREDOC.search(line)
+        if m:
+            end = m.group(2)
+    lexer = shlex.shlex("\n".join(kept), posix=True, punctuation_chars=";&|()<>\n")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    parts, words, skip = [], [], False
+    for t in tokens:
+        if skip:
+            skip = False
+            continue
+        if t in SEPARATORS or ("<" not in t and ">" not in t and set(t) <= set(";&|\n()")):
+            if words:
+                parts.append(" ".join(words))
+            words = []
+        elif t in REDIRECTS or set(t) <= set("<>&|"):
+            if words and words[-1].isdigit():  # 2>&1, 2>/dev/null
+                words.pop()
+            skip = True
+        else:
+            words.append(t)
+    if words:
+        parts.append(" ".join(words))
+    return parts
+
+
+def bash_allow_rules(root="."):
+    """The Bash patterns the project's .claude/settings.json and settings.local.json allow."""
+    rules = []
+    for name in ("settings.json", "settings.local.json"):
+        try:
+            with open(os.path.join(root, ".claude", name), encoding="utf-8") as f:
+                allow = json.load(f).get("permissions", {}).get("allow", [])
+        except (OSError, ValueError, AttributeError):
+            continue
+        for rule in allow if isinstance(allow, list) else []:
+            if rule in ("Bash", "Bash(*)"):
+                rules.append("*")
+            elif isinstance(rule, str) and rule.startswith("Bash(") and rule.endswith(")"):
+                rules.append(rule[5:-1])
+    return rules
+
+
+def is_allowed(part, rules):
+    """Roughly how Claude Code matches one simple command against Bash(...) allow rules:
+    `*` matches anything, `prefix:*` and `prefix *` match the prefix with or without arguments."""
+    for rule in rules:
+        if rule.endswith(":*"):
+            pattern = re.escape(rule[:-2]) + ".*"
+        elif rule.endswith(" *"):
+            pattern = "(?:" + re.escape(rule[:-2]).replace(r"\*", ".*") + ")(?: .*)?"
+        else:
+            pattern = re.escape(rule).replace(r"\*", ".*")
+        if re.fullmatch(pattern, part, re.DOTALL):
+            return True
+    return False
+
+
 class AgentRun:
     """What one agent run returned. text is its final answer."""
 
@@ -143,13 +222,24 @@ class AgentRun:
         else:  # plain text, or a run cut off before its result
             self.out_of_turns = bool(TURN_LIMIT.search(f"{stdout}\n{stderr}"))
 
-    def denied_note(self, agent):
+    def denied_note(self, agent, rules=None):
+        """Which commands were denied. For Bash, only the parts no allow rule covers are shown."""
         if not self.denied:
             return ""
-        shown = "; ".join(f"`{d}`" for d in self.denied[:10])
-        more = f" and {len(self.denied) - 10} more" if len(self.denied) > 10 else ""
-        return (f"The {agent} was denied {len(self.denied)} command(s) for lack of an allow rule in "
-                f".claude/settings.json: {shown}{more}.")
+        rules = bash_allow_rules() if rules is None else rules
+        shown = []
+        for d in self.denied:
+            parts = command_parts(d[len("Bash: "):]) if d.startswith("Bash: ") else None
+            missing = [x for x in parts if not is_allowed(x, rules)] if parts else []
+            for x in missing or [d]:
+                x = x if missing else d
+                x = x if len(x) <= 120 else x[:117] + "..."
+                if x not in shown:
+                    shown.append(x)
+        listed = ", ".join(f"`{x}`" for x in shown[:15])
+        more = f" and {len(shown) - 15} more" if len(shown) > 15 else ""
+        return (f"The {agent} was denied {len(self.denied)} command(s). Not covered by an allow rule in "
+                f".claude/settings.json: {listed}{more}. The full commands are in the log.")
 
 
 class DispatchError(Exception):
@@ -692,6 +782,10 @@ def main():
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
 
+    if not shutil.which(args.claude):
+        print(f"error: Claude Code not found as '{args.claude}'. Check that `{args.claude} --version` "
+              "works in this shell (is its folder on PATH?), or pass --claude with its path.", file=sys.stderr)
+        return 2
     try:
         os.chdir(out("rev-parse", "--show-toplevel"))
         if is_dirty():

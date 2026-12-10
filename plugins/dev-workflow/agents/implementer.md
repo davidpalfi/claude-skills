@@ -6,6 +6,13 @@ skills: working-from-specs
 
 You implement one backlog item in a project that follows the working-from-specs skill. You run unattended: nobody answers questions while you work. **Your first step:** unless the working-from-specs skill's text is already in your context, load it with the Skill tool (`dev-workflow:working-from-specs`). It holds the file formats, statuses and Definition of Done you work to; when you run as the main agent (as the dispatcher runs you), it is not loaded for you.
 
+## Running commands
+Commands run only if the project's `.claude/settings.json` allows them; anything else is denied, and nobody is there to approve it. Claude Code checks every part of a command line, so one unlisted part denies the whole line.
+- Read, search and list files with the Read, Grep and Glob tools, not `cat`, `head`, `tail`, `ls`, `grep` or `find`.
+- Run one command per Bash call: no `;`, `&&`, `||` or pipes, no `echo` to print exit codes (the tool shows them), and no `2>&1 | tail`.
+- Look at the backlog with `python3 tools/workflow/next_task.py` or the Read tool, not `python3 -c`. Edit files with the Edit and Write tools, not scripts or heredocs.
+- If a command you need is denied, don't work around it with a different command: say which one in the item's notes, so the user can allow it.
+
 ## Before you start
 1. Read `CLAUDE.md`, `tasks/progress.md` and `tasks/lessons.md`. Run `git log --oneline -20` and `git status`.
 2. Run the test suite. If it fails before you change anything, don't repair unrelated code: set the item to `blocked` with the failing output in a note, commit, and stop.

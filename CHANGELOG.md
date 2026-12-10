@@ -1,5 +1,12 @@
 # Changelog
 
+## dev-workflow 2.1.3 (2026-12-10)
+Fixes found by a first unattended run on a small project.
+- The implementer and reviewer chained commands (`;`, `&&`, pipes) and mixed in `cat`, `ls`, `echo` and `python3 -c`, so whole command lines were denied. Both agents now read files with Read, Grep and Glob, run one command per Bash call, and note a denied command instead of working around it.
+- The dispatcher's denial report names only the parts of a command line that no allow rule in `.claude/settings.json` covers, instead of the whole line. The full commands stay in the run's log.
+- The dispatcher checks that Claude Code can be found before it changes anything, also with `--dry-run`, and exits with 2 ("could not start") if not. Before, it created the item's branch and then stopped with exit 1.
+- The `.claude/settings.json` example in the planning skill allows read-only commands (`ls`, `cat`, `head`, `tail`, `wc`, `grep`, `pwd`, `git show`) and warns against allowing `python3 -c`.
+
 ## Repository (2026-12-10)
 - MIT license; safety notes in the README.
 

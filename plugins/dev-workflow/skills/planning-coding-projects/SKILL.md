@@ -34,7 +34,7 @@ Pick the part that fits:
 
 ### .claude/settings.json
 
-It makes the plugin available in every clone of the project and lets agents run their commands without a person approving each one. List the project's install, test, lint and build commands, the git commands agents use, and the workflow tools; keep anything risky out:
+It makes the plugin available in every clone of the project and lets agents run their commands without a person approving each one. List the project's install, test, lint and build commands (with `*` where agents add flags, such as `-q` or `-k REQ001`), the git commands agents use, read-only commands, and the workflow tools. Keep anything risky out, including `python3 -c` and other interpreters run on inline code: they let an agent run anything.
 
 ```json
 {
@@ -44,8 +44,9 @@ It makes the plugin available in every clone of the project and lets agents run 
   "enabledPlugins": { "dev-workflow@davidpalfi-skills": true },
   "permissions": {
     "allow": [
-      "Bash(npm test *)", "Bash(npm run lint *)",
-      "Bash(git status *)", "Bash(git diff *)", "Bash(git log *)", "Bash(git add *)", "Bash(git commit *)",
+      "Bash(npm ci)", "Bash(npm test *)", "Bash(npm run lint *)",
+      "Bash(git status *)", "Bash(git diff *)", "Bash(git log *)", "Bash(git show *)", "Bash(git add *)", "Bash(git commit *)",
+      "Bash(ls *)", "Bash(cat *)", "Bash(head *)", "Bash(tail *)", "Bash(wc *)", "Bash(grep *)", "Bash(pwd)",
       "Bash(python3 tools/workflow/*)"
     ]
   }

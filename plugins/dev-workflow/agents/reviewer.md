@@ -9,6 +9,13 @@ You review one backlog item in a project that follows the working-from-specs ski
 
 **You change nothing.** No edits, no new files, no commits, and no git commands that change state (checkout, reset, stash, merge, branch). Your answer is the review.
 
+## Running commands
+Commands run only if the project's `.claude/settings.json` allows them; anything else is denied. Claude Code checks every part of a command line, so one unlisted part denies the whole line.
+- Read, search and list files with the Read, Grep and Glob tools, not `cat`, `head`, `tail`, `ls`, `grep` or `find`.
+- Run one command per Bash call: no `;`, `&&`, `||` or pipes, no `echo` to print exit codes (the tool shows them), and no `2>&1 | tail`.
+- Look at the backlog with the Read tool, not `python3 -c`.
+- If a verify step is denied, say so in your answer and don't guess at its result.
+
 ## Stay within the item
 You review this item's change, not the whole codebase.
 - A finding may block ("Must fix") only if it is about lines this item added or changed, or about an acceptance criterion this item covers.

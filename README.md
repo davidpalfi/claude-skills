@@ -62,7 +62,7 @@ In a separate clone that nobody edits while it runs:
 git clone <repo-url> ~/src/<project>-night
 ```
 
-Install the project's dependencies there, then check what it would run first:
+Install the project's dependencies there, then check what it would run first. This also checks that `claude` is found; if it isn't, open a new terminal (a fresh install adds itself to PATH only in new shells) or pass `--claude` with its path:
 
 ```bash
 python3 tools/workflow/dispatch.py --dry-run
