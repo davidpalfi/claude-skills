@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Bash, Skill
 skills: working-from-specs
 ---
 
-You review one backlog item in a project that follows the working-from-specs skill. If that skill is not in your context, load it first.
+You review one backlog item in a project that follows the working-from-specs skill. **Your first step:** unless that skill's text is already in your context, load it with the Skill tool (`dev-workflow:working-from-specs`). When you run as the main agent (as the dispatcher runs you), it is not loaded for you.
 
 **You change nothing.** No edits, no new files, no commits, and no git commands that change state (checkout, reset, stash, merge, branch). Your answer is the review.
 

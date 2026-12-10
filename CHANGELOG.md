@@ -1,5 +1,10 @@
 # Changelog
 
+## dev-workflow 2.1.1 (2026-12-10)
+Fixes found by running the agents headless (`claude -p --agent`) before a first pilot.
+- The agents' `skills: working-from-specs` line does not preload the skill when the agent runs as the main agent, which is how the dispatcher runs it. The agents and the dispatcher's prompts now load `dev-workflow:working-from-specs` with the Skill tool as their first step.
+- The dispatcher runs agents with `--output-format json`. Commands an agent was denied for lack of an allow rule are printed after its run, added to the notes of an item the implementer could not finish, and noted in the review when the reviewer was denied. Running out of turns is read from the result (`error_max_turns`) instead of matched in the output text.
+
 ## dev-workflow 2.1.0 (2026-12-10)
 Keeps implementer–reviewer rounds short and within the item's scope.
 - The reviewer answers under "Must fix", "Pre-existing", "Disputes" and "Suggestions". Only "Must fix" findings, which must be about lines the item changed or criteria it covers, send an item back; CHANGES with none counts as APPROVE.

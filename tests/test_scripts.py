@@ -4,6 +4,7 @@ Run from the repository root:  python3 -m unittest discover tests
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -329,6 +330,13 @@ STUB = textwrap.dedent('''\
     iid = re.search(r"item (T-[0-9]+)", prompt).group(1)
     n = sum(1 for c in calls if c["agent"] == agent)
 
+    def reply(text, subtype="success", denied=()):
+        if "--output-format" not in args:
+            print(text)
+            return
+        print(json.dumps({"type": "result", "subtype": subtype, "result": text,
+                          "permission_denials": [{"tool_name": "Bash", "tool_input": {"command": c}} for c in denied]}))
+
     def sh(*cmd):
         subprocess.run(cmd, check=True, capture_output=True)
 
@@ -342,6 +350,12 @@ STUB = textwrap.dedent('''\
             sys.exit(0)
         if scenario == "crash":
             print("could not start", file=sys.stderr)
+            sys.exit(1)
+        if scenario == "denied":
+            reply("I could not run the tests.", denied=["npm install", "npm install", "npx vitest"])
+            sys.exit(0)
+        if scenario == "turn_limit_json":
+            reply(None, subtype="error_max_turns")
             sys.exit(1)
         if scenario == "turn_limit":
             print("Error: the run reached its --max-turns limit", file=sys.stderr)
@@ -358,28 +372,30 @@ STUB = textwrap.dedent('''\
         if scenario != "leave_uncommitted":
             sh("git", "add", "-A")
             sh("git", "commit", "-qm", f"{iid}: work {n}")
-        print("Implemented.")
+        reply("Implemented.")
     else:
         if scenario == "changes_then_approve" and n == 1:
-            print("1. REQ-001 criterion 2 has no test.\\nVERDICT: CHANGES")
+            reply("1. REQ-001 criterion 2 has no test.\\nVERDICT: CHANGES")
         elif scenario == "always_changes":
-            print("1. Still wrong.\\nVERDICT: CHANGES")
+            reply("1. Still wrong.\\nVERDICT: CHANGES")
         elif scenario == "reviewer_edits":
             pathlib.Path("README.md").write_text("fixed it myself\\n")
-            print("VERDICT: APPROVE")
+            reply("VERDICT: APPROVE")
+        elif scenario == "reviewer_denied":
+            reply("## Must fix\\nNone.\\n\\nVERDICT: APPROVE", denied=["pytest -k REQ001"])
         elif scenario == "no_verdict":
-            print("Looks fine, I think.")
+            reply("Looks fine, I think.")
         elif scenario == "pre_existing":
-            print("## Must fix\\nNone.\\n\\n## Pre-existing\\n- src/__init__.py:1 - the package has no docstring\\n"
+            reply("## Must fix\\nNone.\\n\\n## Pre-existing\\n- src/__init__.py:1 - the package has no docstring\\n"
                   "  and no version.\\n\\n## Disputes\\nNone.\\n\\n## Suggestions\\nNone.\\n\\nVERDICT: APPROVE")
         elif scenario == "empty_must_fix":
-            print("## Must fix\\nNone.\\n\\n## Suggestions\\n- Rename x to count.\\n\\nVERDICT: CHANGES")
+            reply("## Must fix\\nNone.\\n\\n## Suggestions\\n- Rename x to count.\\n\\nVERDICT: CHANGES")
         elif scenario in ("dispute", "scope_creep") and n == 1:
-            print("## Must fix\\n1. src/T001_1.py:1 - x should be 2. Breaks: REQ-001.\\n\\nVERDICT: CHANGES")
+            reply("## Must fix\\n1. src/T001_1.py:1 - x should be 2. Breaks: REQ-001.\\n\\nVERDICT: CHANGES")
         elif scenario == "dispute":
-            print("## Must fix\\nNone.\\n\\n## Disputes\\n- Round 1, finding 1: upheld - x must be 2.\\n\\nVERDICT: CHANGES")
+            reply("## Must fix\\nNone.\\n\\n## Disputes\\n- Round 1, finding 1: upheld - x must be 2.\\n\\nVERDICT: CHANGES")
         else:
-            print("Every criterion has a test.\\n\\n**VERDICT: APPROVE**")
+            reply("Every criterion has a test.\\n\\n**VERDICT: APPROVE**")
 ''')
 
 
@@ -516,7 +532,7 @@ class DispatchTest(ProjectTest):
         p = self.project([item("T-001", priority=2), item("T-002", priority=1, depends_on=["T-001"])])
         r = self.dispatch(p, "approve", "--max-items", "5")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual([c["prompt"].split(":")[0] for c in self.calls("impl")],
+        self.assertEqual([re.search(r"Implement backlog item T-\d+", c["prompt"]).group(0) for c in self.calls("impl")],
                          ["Implement backlog item T-001", "Implement backlog item T-002"])
         self.assertEqual({i["status"] for i in p.backlog()["items"]}, {"done"})
         self.assertIn("nothing ready", r.stdout)
@@ -575,6 +591,32 @@ class DispatchTest(ProjectTest):
         self.assertEqual(args[args.index("--max-turns") + 1], "40")
         self.assertIn("ran out of turns (40)", p.status("T-001")["notes"])
         self.assertEqual(p.status("T-002")["status"], "blocked")
+
+    def test_turn_limit_from_the_json_result(self):
+        p = self.project([item("T-001"), item("T-002", priority=2)])
+        r = self.dispatch(p, "turn_limit_json", "--max-items", "2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ran out of turns (150)", p.status("T-001")["notes"])
+        self.assertEqual(p.status("T-002")["status"], "blocked")
+
+    def test_denied_commands_are_reported_in_the_notes(self):
+        p = self.project([item("T-001")])
+        r = self.dispatch(p, "denied")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("--output-format", self.calls("impl")[0]["args"])
+        self.assertIn("Start by loading the dev-workflow:working-from-specs skill", self.calls("impl")[0]["prompt"])
+        notes = p.status("T-001")["notes"]
+        self.assertEqual(p.status("T-001")["status"], "blocked")
+        self.assertIn("denied 2 command(s)", notes)
+        self.assertIn("`Bash: npm install`; `Bash: npx vitest`", notes)
+        self.assertIn("denied 2 command(s)", r.stdout)
+
+    def test_commands_denied_to_the_reviewer_are_noted_in_the_review(self):
+        p = self.project([item("T-001")])
+        r = self.dispatch(p, "reviewer_denied")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(p.status("T-001")["status"], "done")
+        self.assertIn("The reviewer was denied 1 command(s)", p.read("tasks/reviews/T-001.md"))
 
     def test_review_rounds_continue_numbering_on_a_reused_branch(self):
         p = self.project([item("T-001")])

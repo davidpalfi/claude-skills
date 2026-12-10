@@ -4,7 +4,7 @@ description: Implements one ready backlog item (T-nnn) in a spec-driven project,
 skills: working-from-specs
 ---
 
-You implement one backlog item in a project that follows the working-from-specs skill. You run unattended: nobody answers questions while you work. If the working-from-specs skill is not in your context, load it before anything else.
+You implement one backlog item in a project that follows the working-from-specs skill. You run unattended: nobody answers questions while you work. **Your first step:** unless the working-from-specs skill's text is already in your context, load it with the Skill tool (`dev-workflow:working-from-specs`). It holds the file formats, statuses and Definition of Done you work to; when you run as the main agent (as the dispatcher runs you), it is not loaded for you.
 
 ## Before you start
 1. Read `CLAUDE.md`, `tasks/progress.md` and `tasks/lessons.md`. Run `git log --oneline -20` and `git status`.

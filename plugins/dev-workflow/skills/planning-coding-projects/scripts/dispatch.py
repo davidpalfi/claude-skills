@@ -26,7 +26,9 @@ the base branch, and the next item starts. Its work stays on its branch, which
 is reused when the item is ready again.
 
 Run it from the project root, in a clone nobody edits while it runs. Agent
-output is logged in .git/dev-workflow/logs/.
+output is logged in .git/dev-workflow/logs/. Commands an agent was denied
+(no allow rule in .claude/settings.json) are printed after its run and added
+to the notes of an item it could not finish.
 
 Usage:
   python3 tools/workflow/dispatch.py                  # one item
@@ -70,12 +72,14 @@ from set_status import set_status  # noqa: E402
 PROGRESS_FILE = "tasks/progress.md"
 REVIEWS_DIR = "tasks/reviews"
 
-IMPLEMENT_PROMPT = """Implement backlog item {iid}: {title}.
+IMPLEMENT_PROMPT = """Start by loading the dev-workflow:working-from-specs skill with the Skill tool, unless its text is already in your context.
+Implement backlog item {iid}: {title}.
 You are running unattended on branch {branch}, which the dispatcher made from {base}. \
 Nobody will answer questions: if you need a decision, record it and set the item to needs_input \
 as your instructions say. Do not switch branches, merge or push."""
 
-FIX_PROMPT = """The reviewer asked for changes to backlog item {iid}: {title}.
+FIX_PROMPT = """Start by loading the dev-workflow:working-from-specs skill with the Skill tool, unless its text is already in your context.
+The reviewer asked for changes to backlog item {iid}: {title}.
 Read "Round {round}" in {reviews}/{iid}.md. For each finding under "Must fix", either fix it or, \
 if you are sure it is wrong, dispute it: give the finding number and your reason in the note you add \
 when you set the item to in_review. Change only what the findings require: no refactoring and no \
@@ -84,7 +88,8 @@ as your instructions say: verify steps, checks, set in_review, commit.
 You are running unattended on branch {branch}. Nobody will answer questions. \
 Do not switch branches, merge or push."""
 
-REVIEW_PROMPT = """Review backlog item {iid}: {title}, on branch {branch}. \
+REVIEW_PROMPT = """Start by loading the dev-workflow:working-from-specs skill with the Skill tool, unless its text is already in your context.
+Review backlog item {iid}: {title}, on branch {branch}. \
 The changes to review are `git diff {base}...HEAD`.
 This is review round {round}; earlier rounds, if any, are in {reviews}/{iid}.md.
 The automatic checks passed (backlog_guard.py and the backlog's "checks" commands).
@@ -93,7 +98,8 @@ Warnings for you to judge:
 Do not change, create or delete any file, and do not commit. Answer in the format your \
 instructions give, and end with a line that says exactly VERDICT: APPROVE or VERDICT: CHANGES."""
 
-FOLLOWUP_PROMPT = """Follow-up review of backlog item {iid}: {title}, on branch {branch}. \
+FOLLOWUP_PROMPT = """Start by loading the dev-workflow:working-from-specs skill with the Skill tool, unless its text is already in your context.
+Follow-up review of backlog item {iid}: {title}, on branch {branch}. \
 This is review round {round}.
 In round {prev} you reviewed commit {sha}; that review is under "Round {prev}" in {reviews}/{iid}.md. \
 Check only:
@@ -112,6 +118,38 @@ ENTRY = re.compile(r"^\s*(?:\d+[.)]|[-*])\s+(.*)$")
 ROUND_HEADING = re.compile(r"^## Round (\d+)", re.MULTILINE)
 TURN_LIMIT = re.compile(r"max[-_ ]turns|maximum number of turns", re.IGNORECASE)
 _MISSING = object()
+
+
+class AgentRun:
+    """What one agent run returned. text is its final answer."""
+
+    def __init__(self, code, stdout, stderr, log):
+        self.code, self.stderr, self.log = code, stderr, log
+        self.text, self.denied, self.out_of_turns = stdout, [], False
+        try:
+            data = json.loads(stdout)
+        except (json.JSONDecodeError, TypeError):
+            data = None
+        if isinstance(data, dict) and data.get("type") == "result":  # --output-format json
+            self.text = data.get("result") or ""
+            self.out_of_turns = data.get("subtype") == "error_max_turns"
+            for d in data.get("permission_denials") or []:
+                if not isinstance(d, dict):
+                    continue
+                tool, given = d.get("tool_name", "?"), d.get("tool_input") or {}
+                what = f"{tool}: {given['command']}" if isinstance(given, dict) and "command" in given else tool
+                if what not in self.denied:
+                    self.denied.append(what)
+        else:  # plain text, or a run cut off before its result
+            self.out_of_turns = bool(TURN_LIMIT.search(f"{stdout}\n{stderr}"))
+
+    def denied_note(self, agent):
+        if not self.denied:
+            return ""
+        shown = "; ".join(f"`{d}`" for d in self.denied[:10])
+        more = f" and {len(self.denied) - 10} more" if len(self.denied) > 10 else ""
+        return (f"The {agent} was denied {len(self.denied)} command(s) for lack of an allow rule in "
+                f".claude/settings.json: {shown}{more}.")
 
 
 class DispatchError(Exception):
@@ -306,8 +344,8 @@ class Dispatcher:
     # agents and checks
 
     def run_agent(self, agent, prompt, label, max_turns=0):
-        """Run one agent. Returns (exit code, stdout, stderr, log path)."""
-        cmd = [self.a.claude, "-p", prompt, "--agent", agent]
+        """Run one agent. Returns an AgentRun."""
+        cmd = [self.a.claude, "-p", prompt, "--agent", agent, "--output-format", "json"]
         if max_turns:
             cmd += ["--max-turns", str(max_turns)]
         cmd += shlex.split(self.a.claude_args)
@@ -325,7 +363,13 @@ class Dispatcher:
             raise DispatchError(f"'{self.a.claude}' not found; pass --claude with the path to Claude Code")
         with open(log, "w", encoding="utf-8") as f:
             f.write(f"$ {shlex.join(cmd)}\nexit: {code}\n\n--- stdout\n{stdout}\n--- stderr\n{stderr}\n")
-        return code, stdout, stderr, log
+        run = AgentRun(code, stdout, stderr, log)
+        if run.text != stdout:
+            with open(log, "a", encoding="utf-8") as f:
+                f.write(f"\n--- answer\n{run.text}\n")
+        if run.denied:
+            self.say(f"{label}: {run.denied_note('agent')} Add allow rules for what it needs.")
+        return run
 
     def run_checks(self):
         failures = []
@@ -461,8 +505,8 @@ class Dispatcher:
                                             warnings="\n".join(f"- {w}" for w in warnings) or "- none", **common)
         else:
             prompt = REVIEW_PROMPT.format(warnings="\n".join(f"- {w}" for w in warnings) or "- none", **common)
-        code, stdout, _, log = self.run_agent(self.a.reviewer, prompt, f"{iid}-reviewer-{round_no}",
-                                              self.a.reviewer_turns)
+        run = self.run_agent(self.a.reviewer, prompt, f"{iid}-reviewer-{round_no}", self.a.reviewer_turns)
+        log = run.log
         changed = out("rev-parse", "HEAD") != head or bool(out("status", "--porcelain", "--untracked-files=no"))
         if changed:
             git("reset", "-q", "--hard", head)
@@ -470,13 +514,17 @@ class Dispatcher:
         if changed:
             return None, (f"The reviewer changed files, which it must not do. Its changes were discarded "
                           f"and its review was not used; log: {log}"), None
-        verdict = parse_verdict(stdout)
+        verdict = parse_verdict(run.text)
         if verdict is None:
-            return None, f"The reviewer gave no verdict (exit {code}); log: {log}", None
+            why = " It ran out of turns." if run.out_of_turns else ""
+            return None, " ".join(filter(None, [f"The reviewer gave no verdict (exit {run.code}).{why}",
+                                                 run.denied_note("reviewer"), f"Log: {log}"])), None
 
-        sections = parse_sections(stdout)
+        sections = parse_sections(run.text)
         self.found += [e for e in sections.get("pre-existing", []) if e not in self.found]
-        text = stdout
+        text = run.text
+        if run.denied:
+            text += f"\n\n(Dispatcher: {run.denied_note('reviewer')})"
         if upheld_disputes(sections):
             verdict = "DISPUTE"
         elif verdict == "CHANGES" and "must fix" in sections and not sections["must fix"]:
@@ -522,19 +570,21 @@ class Dispatcher:
                                            reviews=REVIEWS_DIR)
             else:
                 prompt = IMPLEMENT_PROMPT.format(iid=iid, title=item["title"], branch=branch, base=base)
-            code, stdout, stderr, log = self.run_agent(self.a.implementer, prompt, f"{iid}-implementer-{round_no}",
-                                                       self.a.implementer_turns)
+            run = self.run_agent(self.a.implementer, prompt, f"{iid}-implementer-{round_no}",
+                                 self.a.implementer_turns)
+            log, denied = run.log, run.denied_note("implementer")
             commit_all(f"{iid}: changes the implementer left uncommitted")
             status = self.item_here(iid).get("status")
             if status in ("needs_input", "blocked"):
-                return self.leave(iid, status)
+                return self.leave(iid, status, denied or None)
             if status != "in_review":
-                if self.a.implementer_turns and TURN_LIMIT.search(stdout + stderr):
-                    return self.leave(iid, "blocked", f"The implementer ran out of turns "
-                                      f"({self.a.implementer_turns}); the item is probably too big: split it. Log: {log}")
-                self.leave(iid, "blocked", f"The implementer stopped without setting in_review "
-                                           f"(exit {code}); log: {log}")
-                if code != 0:
+                if self.a.implementer_turns and run.out_of_turns:
+                    return self.leave(iid, "blocked", " ".join(filter(None, [
+                        f"The implementer ran out of turns ({self.a.implementer_turns}); "
+                        f"the item is probably too big: split it.", denied, f"Log: {log}"])))
+                self.leave(iid, "blocked", " ".join(filter(None, [
+                    f"The implementer stopped without setting in_review (exit {run.code}).", denied, f"Log: {log}"])))
+                if run.code != 0:
                     return "stop"  # likely a problem with Claude Code itself: don't run every item into it
                 return "blocked"
 
