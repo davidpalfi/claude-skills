@@ -1,5 +1,8 @@
 # Changelog
 
+## Repository (2026-12-10)
+- MIT license; safety notes in the README.
+
 ## dev-workflow 2.1.2 (2026-12-10)
 - The marketplace is renamed from `david-skills` to `davidpalfi-skills`. Install with `dev-workflow@davidpalfi-skills`. Projects set up earlier: in `.claude/settings.json`, rename the `extraKnownMarketplaces` key to `davidpalfi-skills` and change `enabledPlugins` to `dev-workflow@davidpalfi-skills`.
 

@@ -42,6 +42,15 @@ Tools copied into each project's `tools/workflow/`:
 | `trace.py` | Finds requirements without tests or backlog items, and ids that point nowhere. |
 | `agenda.py` | Collects the refinement agenda: questions waiting on you, the ready queue, drafts, stale items, unmerged branches, lessons, trace gaps. |
 
+## Safety
+
+The dispatcher runs Claude Code agents unattended: they edit files, run the commands your project allows, and commit.
+- Run it in a separate clone that you don't edit while it runs. It refuses to start on a working tree with uncommitted changes.
+- By default agents may edit files (`--permission-mode acceptEdits`); commands need allow rules in the project's `.claude/settings.json`. Keep those rules to the commands the project needs.
+- Use wider permissions (`--claude-args "--permission-mode bypassPermissions"`) only in an isolated container or VM.
+- Each agent run uses your Claude plan's usage. Start with `--dry-run`, then one item, and read the results before running more.
+- Review what gets merged. The guard and the reviewer agent reduce mistakes; they don't replace your judgment.
+
 ## Layout
 
 ```
@@ -62,3 +71,7 @@ tests/                                          # tests for the scripts
 4. Run `claude plugin validate .`, then commit and push.
 
 For a new plugin, also add its entry to `.claude-plugin/marketplace.json`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
