@@ -1,0 +1,14 @@
+{
+  "name": "david-skills",
+  "owner": { "name": "Dávid" },
+  "metadata": {
+    "description": "Dávid's personal Claude Code skills"
+  },
+  "plugins": [
+    {
+      "name": "dev-workflow",
+      "source": "./plugins/dev-workflow",
+      "description": "Workflow for running coding projects: GitHub repo setup, living spec, short task list, verification and maintenance."
+    }
+  ]
+}
