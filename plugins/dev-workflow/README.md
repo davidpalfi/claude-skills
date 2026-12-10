@@ -37,6 +37,10 @@ In Claude Code:
 
 Then ask Claude to plan a new project, or adopt an existing repo: the `planning-coding-projects` skill sets up the project files, copies the tools into `tools/workflow/` and writes the backlog with you. `/dev-workflow:help` shows the commands any time.
 
+## Example project
+
+[davidpalfi/python-greeter](https://github.com/davidpalfi/python-greeter) was planned with this plugin and built entirely by its agents. The code is a deliberately tiny greeter; look at the process instead: the brief and requirements in `docs/`, the backlog in `tasks/backlog.json`, the reviews in `tasks/reviews/`, the tests named with their requirement ids, and the git log, where each item goes from `T-nnn: tests for REQ-nnn` to `T-nnn: approved by the reviewer`.
+
 ## Running it overnight
 
 Start the dispatcher before bed and find the backlog built in the morning. The dispatcher only builds; it never plans or decides. How much is done by morning depends on the planning you do before you start it.
