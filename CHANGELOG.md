@@ -1,5 +1,8 @@
 # Changelog
 
+## Repository (2026-12-10, later)
+- The repository is public. The root README is a short catalog of the plugins; dev-workflow's manual moved to `plugins/dev-workflow/README.md`.
+
 ## dev-workflow 2.3.0 (2026-12-10)
 Found by a first cloud session, where the plugin wasn't loaded and the session began building an item by hand, without the guard, the checks gate or the reviewer.
 - The CLAUDE.md template has a "Workflow commands" section: the plugin's commands and scripts, and a rule that a session must stop and say so when it's asked to run backlog items but the plugin isn't loaded. It lives in the project, so it holds even when the plugin is missing. A new rule: never build, merge or push an item's work outside the dispatcher.

@@ -26,4 +26,4 @@ Show the user this guide, formatted as it is. If they asked something specific a
 2. Run: `/dev-workflow:dispatch` in a session (cloud or local), or `dispatch.py` in a terminal.
 3. Refine: `/dev-workflow:refine`, answer what's waiting, re-slice, set more items to `ready`.
 
-More: the README of github.com/davidpalfi/claude-skills ("Running it overnight", "Running it in a session").
+More: the plugin's manual, https://github.com/davidpalfi/claude-skills/blob/main/plugins/dev-workflow/README.md ("Running it overnight", "Running it in a session", "Safety").
