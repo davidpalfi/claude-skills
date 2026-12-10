@@ -35,7 +35,7 @@ Tools copied into each project's `tools/workflow/`:
 
 | Script | What it does |
 |---|---|
-| `dispatch.py` | Runs ready items one at a time: branch → implementer → guard and checks → reviewer → merge, or back to the implementer (at most twice), or to you. |
+| `dispatch.py` | Runs ready items one at a time: branch → implementer → guard and checks → reviewer → merge, or back to the implementer (once by default), or to you. Keeps reviews to the item's scope: only "Must fix" findings send an item back, later rounds see only the fix commits, problems in untouched code become draft items, and disputes go to you. |
 | `backlog_guard.py` | Fails on changes agents may not make (requirements, backlog content, statuses, protected folders); warns the reviewer about deleted, skipped or changed tests. |
 | `next_task.py` | Validates the backlog (including dependency loops) and picks the next ready item. |
 | `set_status.py` | Changes one item's status and notes without touching anything else. |

@@ -1,5 +1,14 @@
 # Changelog
 
+## dev-workflow 2.1.0 (2026-12-10)
+Keeps implementer–reviewer rounds short and within the item's scope.
+- The reviewer answers under "Must fix", "Pre-existing", "Disputes" and "Suggestions". Only "Must fix" findings, which must be about lines the item changed or criteria it covers, send an item back; CHANGES with none counts as APPROVE.
+- "Pre-existing" problems become draft backlog items on main for refinement.
+- Follow-up reviews see only the fix commits (`git diff <reviewed commit>..HEAD`) and whether earlier findings were fixed; files the fixes changed that no finding mentions are flagged.
+- The implementer changes only what findings require, or disputes a finding; an upheld dispute goes straight to the user.
+- Defaults: one send-back (`--max-rounds 1`); turn limits per run (`--implementer-turns 150`, `--reviewer-turns 60`); an implementer that runs out of turns leaves its item blocked as too big. Review round numbers continue when a branch is reused.
+- Planning: set up a skeleton whose checks pass before any item is ready (an empty test run fails on some runners and would block the first item).
+
 ## dev-workflow 2.0.0 (2026-12-10)
 Built for unattended agents with separate roles. Breaking: the skill is split and renamed, and the backlog statuses changed (see "Upgrading from version 1" in the planning skill).
 - `managing-coding-projects` split into `planning-coding-projects` (you and your main session) and `working-from-specs` (shared rules every role loads).

@@ -324,7 +324,7 @@ STUB = textwrap.dedent('''\
     scenario = os.environ["STUB_SCENARIO"]
     state = pathlib.Path(os.environ["STUB_STATE"])
     calls = json.loads(state.read_text()) if state.exists() else []
-    calls.append({"agent": agent, "prompt": prompt})
+    calls.append({"agent": agent, "prompt": prompt, "args": args})
     state.write_text(json.dumps(calls))
     iid = re.search(r"item (T-[0-9]+)", prompt).group(1)
     n = sum(1 for c in calls if c["agent"] == agent)
@@ -343,12 +343,18 @@ STUB = textwrap.dedent('''\
         if scenario == "crash":
             print("could not start", file=sys.stderr)
             sys.exit(1)
+        if scenario == "turn_limit":
+            print("Error: the run reached its --max-turns limit", file=sys.stderr)
+            sys.exit(1)
         if scenario == "guard":
             pathlib.Path("docs/requirements.md").write_text("## REQ-001: easier\\n")
+        if scenario == "scope_creep" and n == 2:
+            pathlib.Path("README.md").write_text("# Test project\\nTidied up while I was here.\\n")
+        note = "Dispute round 1 finding 1: the check is already there." if scenario == "dispute" and n == 2 else None
         tag = iid.replace("-", "")
         pathlib.Path(f"src/{tag}_{n}.py").write_text("x = 1\\n")
         pathlib.Path(f"tests/test_{tag}_{n}.py").write_text("def test_REQ001():\\n    assert True\\n")
-        status("in_review")
+        status("in_review", note)
         if scenario != "leave_uncommitted":
             sh("git", "add", "-A")
             sh("git", "commit", "-qm", f"{iid}: work {n}")
@@ -363,6 +369,15 @@ STUB = textwrap.dedent('''\
             print("VERDICT: APPROVE")
         elif scenario == "no_verdict":
             print("Looks fine, I think.")
+        elif scenario == "pre_existing":
+            print("## Must fix\\nNone.\\n\\n## Pre-existing\\n- src/__init__.py:1 - the package has no docstring\\n"
+                  "  and no version.\\n\\n## Disputes\\nNone.\\n\\n## Suggestions\\nNone.\\n\\nVERDICT: APPROVE")
+        elif scenario == "empty_must_fix":
+            print("## Must fix\\nNone.\\n\\n## Suggestions\\n- Rename x to count.\\n\\nVERDICT: CHANGES")
+        elif scenario in ("dispute", "scope_creep") and n == 1:
+            print("## Must fix\\n1. src/T001_1.py:1 - x should be 2. Breaks: REQ-001.\\n\\nVERDICT: CHANGES")
+        elif scenario == "dispute":
+            print("## Must fix\\nNone.\\n\\n## Disputes\\n- Round 1, finding 1: upheld - x must be 2.\\n\\nVERDICT: CHANGES")
         else:
             print("Every criterion has a test.\\n\\n**VERDICT: APPROVE**")
 ''')
@@ -505,6 +520,75 @@ class DispatchTest(ProjectTest):
                          ["Implement backlog item T-001", "Implement backlog item T-002"])
         self.assertEqual({i["status"] for i in p.backlog()["items"]}, {"done"})
         self.assertIn("nothing ready", r.stdout)
+
+    def test_pre_existing_problems_become_drafts_and_dont_block(self):
+        p = self.project([item("T-001"), item("T-002", priority=3)])
+        r = self.dispatch(p, "pre_existing")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(p.status("T-001")["status"], "done")
+        draft = p.status("T-003")
+        self.assertEqual(draft["status"], "draft")
+        self.assertEqual(draft["priority"], 3)
+        self.assertEqual(draft["title"], "src/__init__.py:1 - the package has no docstring")
+        self.assertIn("while reviewing T-001", draft["notes"])
+        self.assertIn("and no version.", draft["notes"])
+        self.assertEqual(p.run("next_task.py", "--check").returncode, 0)
+
+    def test_changes_without_must_fix_findings_counts_as_approval(self):
+        p = self.project([item("T-001")])
+        r = self.dispatch(p, "empty_must_fix")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(p.status("T-001")["status"], "done")
+        self.assertEqual(len(self.calls("impl")), 1)
+
+    def test_follow_up_review_sees_only_the_fix_commits(self):
+        p = self.project([item("T-001")])
+        r = self.dispatch(p, "scope_creep")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(p.status("T-001")["status"], "done")
+        reviews = p.read("tasks/reviews/T-001.md")
+        reviewed = reviews.split("Reviewed commit: ")[1].split()[0]
+        first, second = [c["prompt"] for c in self.calls("rev")]
+        self.assertIn("git diff main...HEAD", first)
+        self.assertIn("Follow-up review", second)
+        self.assertIn(f"git diff {reviewed}..HEAD", second)
+        warned = [line for line in second.splitlines() if "no finding of round 1 mentions" in line]
+        self.assertTrue(any(line.endswith("README.md") for line in warned), second)
+        self.assertFalse(any(line.endswith("src/T001_1.py") for line in warned), second)
+        self.assertIn('Read "Round 1"', self.calls("impl")[1]["prompt"])
+
+    def test_upheld_dispute_goes_to_the_user(self):
+        p = self.project([item("T-001")])
+        r = self.dispatch(p, "dispute", "--max-rounds", "3")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        got = p.status("T-001")
+        self.assertEqual(got["status"], "needs_input")
+        self.assertIn("disputed a finding and the reviewer upheld it", got["notes"])
+        self.assertIn("Dispute round 1 finding 1", got["notes"])
+        self.assertEqual(len(self.calls("rev")), 2)
+
+    def test_turn_limits_are_passed_and_running_out_blocks_the_item_only(self):
+        p = self.project([item("T-001"), item("T-002", priority=2)])
+        r = self.dispatch(p, "turn_limit", "--max-items", "2", "--implementer-turns", "40")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        args = self.calls("impl")[0]["args"]
+        self.assertEqual(args[args.index("--max-turns") + 1], "40")
+        self.assertIn("ran out of turns (40)", p.status("T-001")["notes"])
+        self.assertEqual(p.status("T-002")["status"], "blocked")
+
+    def test_review_rounds_continue_numbering_on_a_reused_branch(self):
+        p = self.project([item("T-001")])
+        self.dispatch(p, "always_changes", "--max-rounds", "0")
+        self.assertEqual(p.status("T-001")["status"], "needs_input")
+        data = p.backlog()
+        data["items"][0]["status"] = "ready"
+        p.write_backlog(data)
+        p.commit("refinement")
+        r = self.dispatch(p, "approve")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        reviews = p.read("tasks/reviews/T-001.md")
+        self.assertIn("## Round 1: changes requested", reviews)
+        self.assertIn("## Round 2: approved", reviews)
 
     def test_dry_run_changes_nothing(self):
         p = self.project([item("T-001")])

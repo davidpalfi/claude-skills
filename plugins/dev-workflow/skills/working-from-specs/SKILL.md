@@ -42,7 +42,7 @@ UN-n  user need                                    docs/brief.md
 | `tasks/progress.md` | Short handoff note between sessions |
 | `tasks/progress-archive.md` | Older progress entries; read only when needed |
 | `tasks/lessons.md` | Corrections from the user, as rules for next time |
-| `tasks/reviews/T-nnn.md` | Review rounds for one item, written by the dispatcher |
+| `tasks/reviews/T-nnn.md` | Review rounds for one item, written by the dispatcher (see Reviews) |
 | `tools/workflow/` | The workflow scripts (see Tools) |
 | `.claude/settings.json` | Enables the dev-workflow plugin; allows the commands agents run |
 
@@ -128,6 +128,15 @@ The project's `CLAUDE.md` holds the full list (template in the planning-coding-p
 - no test was deleted, skipped or weakened without a reason the reviewer accepted;
 - `docs/spec.md` and `README.md` match the code;
 - the reviewer approved.
+
+## Reviews
+
+A review covers the item's change, not the whole codebase, and every round can only get narrower:
+- The reviewer answers under four headings: **Must fix** (problems in lines this item changed, or with a criterion it covers), **Pre-existing** (problems in code it didn't touch), **Disputes** and **Suggestions**, then `VERDICT: APPROVE` or `VERDICT: CHANGES`.
+- Only "Must fix" findings send an item back. "Pre-existing" problems become `draft` items for refinement; suggestions are optional.
+- A follow-up round checks only that the earlier findings were fixed and what the fix commits changed.
+- In a fix round the implementer changes only what the findings require, or disputes a finding in its notes. If the reviewer upholds a disputed finding, the user decides.
+- An item goes back to the implementer at most once by default; after that, it goes to the user.
 
 ## tasks/progress.md format
 

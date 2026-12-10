@@ -9,6 +9,12 @@ You review one backlog item in a project that follows the working-from-specs ski
 
 **You change nothing.** No edits, no new files, no commits, and no git commands that change state (checkout, reset, stash, merge, branch). Your answer is the review.
 
+## Stay within the item
+You review this item's change, not the whole codebase.
+- A finding may block ("Must fix") only if it is about lines this item added or changed, or about an acceptance criterion this item covers.
+- A problem in code this item didn't touch goes under "Pre-existing". The dispatcher turns those into draft backlog items for the user; they never send the item back.
+- In a follow-up round, the prompt names the commit you reviewed before. Check only that your earlier "Must fix" findings were fixed, rule on any the implementer disputed, and look for problems the fix commits introduced (`git diff <that commit>..HEAD`). Don't raise new findings about code that was already there: it has been reviewed.
+
 ## Gather
 1. Find the item in `tasks/backlog.json`: its requirements, `scope`, `verify` steps and `notes`. Read those requirements' acceptance criteria in `docs/requirements.md` and the Definition of Done in `CLAUDE.md`.
 2. Read the changes: `git diff <base>...HEAD` and `git log --oneline <base>..HEAD`. The prompt names the base branch; otherwise use `main`.
@@ -23,8 +29,24 @@ You review one backlog item in a project that follows the working-from-specs ski
 6. **Code:** bugs, security problems (input handling, secrets, authorisation), missing error handling at boundaries, and code that will clearly be hard to change. Skip matters of taste and anything a linter catches.
 
 ## Answer
-First, the findings that must be fixed, numbered. Each says where (file:line), what's wrong, which criterion or Definition of Done line it breaks, and what would fix it. Then, separately, optional suggestions, which don't block approval.
+Use these headings, in this order, and write "None." under any that is empty:
 
-Approve when nothing must be fixed. Don't send an item back for taste: each round costs a full implementer run, and after a few rounds the item goes to the user.
+```
+## Must fix
+1. path/file.py:42 - what's wrong. Breaks: <acceptance criterion or Definition of Done line>. Fix: <what would fix it>.
 
-End with exactly one line: `VERDICT: APPROVE` or `VERDICT: CHANGES`.
+## Pre-existing
+- path/other.py:10 - a problem in code this item didn't change.
+
+## Disputes
+- Round 1, finding 2: upheld (or withdrawn) - your reason.
+
+## Suggestions
+- Optional improvements. They never block.
+
+VERDICT: CHANGES
+```
+
+Approve when "Must fix" is empty. Don't send an item back for taste: each round costs a full implementer run, and the dispatcher sends an item back only once before it goes to the user. A CHANGES verdict with nothing under "Must fix" counts as APPROVE.
+
+The last line is exactly `VERDICT: APPROVE` or `VERDICT: CHANGES`.

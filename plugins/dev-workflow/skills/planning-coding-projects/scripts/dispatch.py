@@ -6,11 +6,21 @@ For each item (the next ready one, or the one named with --item):
   2. Run the implementer agent. It works on the branch and ends by setting the
      item to in_review, needs_input or blocked.
   3. Run backlog_guard.py and the backlog's "checks" commands.
-  4. Run the reviewer agent. Its answer must end with VERDICT: APPROVE or
-     VERDICT: CHANGES. The review is saved in tasks/reviews/<id>.md.
+  4. Run the reviewer agent. Its answer has the sections "Must fix",
+     "Pre-existing", "Disputes" and "Suggestions", and ends with VERDICT:
+     APPROVE or VERDICT: CHANGES. It is saved in tasks/reviews/<id>.md.
   5. APPROVE: set the item to done and merge the branch into the base branch.
      CHANGES: send the item back to the implementer (step 2), at most
      --max-rounds times; after that the item goes to needs_input.
+Keeping reviews to the item's scope:
+  - Only "Must fix" findings send an item back; CHANGES with none counts as APPROVE.
+  - "Pre-existing" problems (in code the item didn't change) become draft items
+    on the base branch, for refinement.
+  - Later rounds review only the fix commits (git diff <reviewed commit>..HEAD)
+    and whether the earlier findings were fixed. Files the fixes changed that no
+    finding mentions are flagged to the reviewer.
+  - The implementer may dispute a finding; if the reviewer upholds it, the item
+    goes straight to needs_input for the user to decide.
 An item that ends in needs_input or blocked gets that status and its notes on
 the base branch, and the next item starts. Its work stays on its branch, which
 is reused when the item is ready again.
@@ -26,7 +36,10 @@ Usage:
 Options:
   --base main
   --implementer dev-workflow:implementer   --reviewer dev-workflow:reviewer
-  --max-rounds 2      times an item can be sent back before it goes to needs_input
+  --max-rounds 1      times an item can be sent back before it goes to needs_input
+  --implementer-turns 150, --reviewer-turns 60
+                      turn limit for each agent run (0: none); an implementer that
+                      runs out leaves its item blocked, as probably too big
   --timeout 60        minutes per agent run, and per check command
   --push              pull the base branch before each item; push it after each
                       change, and push the branch of an item left for you
@@ -63,7 +76,10 @@ Nobody will answer questions: if you need a decision, record it and set the item
 as your instructions say. Do not switch branches, merge or push."""
 
 FIX_PROMPT = """The reviewer asked for changes to backlog item {iid}: {title}.
-Read "Round {round}" in {reviews}/{iid}.md and fix every numbered finding. Then finish the item \
+Read "Round {round}" in {reviews}/{iid}.md. For each finding under "Must fix", either fix it or, \
+if you are sure it is wrong, dispute it: give the finding number and your reason in the note you add \
+when you set the item to in_review. Change only what the findings require: no refactoring and no \
+other improvements. "Pre-existing" and "Suggestions" are not yours to act on. Then finish the item \
 as your instructions say: verify steps, checks, set in_review, commit.
 You are running unattended on branch {branch}. Nobody will answer questions. \
 Do not switch branches, merge or push."""
@@ -72,12 +88,29 @@ REVIEW_PROMPT = """Review backlog item {iid}: {title}, on branch {branch}. \
 The changes to review are `git diff {base}...HEAD`.
 This is review round {round}; earlier rounds, if any, are in {reviews}/{iid}.md.
 The automatic checks passed (backlog_guard.py and the backlog's "checks" commands).
-backlog_guard.py warnings for you to judge:
+Warnings for you to judge:
 {warnings}
-Do not change, create or delete any file, and do not commit. \
-End your answer with a line that says exactly VERDICT: APPROVE or VERDICT: CHANGES."""
+Do not change, create or delete any file, and do not commit. Answer in the format your \
+instructions give, and end with a line that says exactly VERDICT: APPROVE or VERDICT: CHANGES."""
+
+FOLLOWUP_PROMPT = """Follow-up review of backlog item {iid}: {title}, on branch {branch}. \
+This is review round {round}.
+In round {prev} you reviewed commit {sha}; that review is under "Round {prev}" in {reviews}/{iid}.md. \
+Check only:
+1. Each "Must fix" finding of round {prev} is fixed. If the implementer disputed one (see the item's \
+notes), rule on it under "## Disputes": upheld or withdrawn, with your reason.
+2. Problems introduced by the fix commits: `git diff {sha}..HEAD`.
+Do not raise findings about code that was already there in round {prev}: it has been reviewed.
+The automatic checks passed. Warnings for you to judge:
+{warnings}
+Do not change, create or delete any file, and do not commit. Answer in the format your \
+instructions give, and end with a line that says exactly VERDICT: APPROVE or VERDICT: CHANGES."""
 
 VERDICT = re.compile(r"VERDICT:\s*\**\s*(APPROVE|CHANGES)\b")
+SECTION = re.compile(r"^#{1,6}\s*(must fix|pre-existing|disputes|suggestions)\b.*$", re.IGNORECASE | re.MULTILINE)
+ENTRY = re.compile(r"^\s*(?:\d+[.)]|[-*])\s+(.*)$")
+ROUND_HEADING = re.compile(r"^## Round (\d+)", re.MULTILINE)
+TURN_LIMIT = re.compile(r"max[-_ ]turns|maximum number of turns", re.IGNORECASE)
 _MISSING = object()
 
 
@@ -115,6 +148,32 @@ def branch_exists(name):
 def parse_verdict(text):
     found = VERDICT.findall(text or "")
     return found[-1] if found else None
+
+
+def parse_sections(text):
+    """Split a review into its sections: {"must fix": [entries], "pre-existing": [...], ...}.
+
+    Only sections that appear are returned. Each entry is a numbered or bulleted
+    item with its continuation lines; "None." gives an empty list."""
+    sections = {}
+    matches = list(SECTION.finditer(text or ""))
+    for n, m in enumerate(matches):
+        end = matches[n + 1].start() if n + 1 < len(matches) else len(text)
+        entries = []
+        for line in text[m.end():end].splitlines():
+            if VERDICT.search(line):
+                break
+            hit = ENTRY.match(line)
+            if hit:
+                entries.append(hit.group(1).strip())
+            elif line.strip() and entries:
+                entries[-1] += "\n" + line.strip()
+        sections[m.group(1).lower()] = entries
+    return sections
+
+
+def upheld_disputes(sections):
+    return [e for e in sections.get("disputes", []) if re.search(r"\bupheld\b", e, re.IGNORECASE)]
 
 
 # ---------------------------------------------------------------- merging the backlog
@@ -238,6 +297,7 @@ class Dispatcher:
     def __init__(self, args):
         self.a = args
         self.checks = []
+        self.found = []  # pre-existing problems reported while reviewing the current item
         self.logdir = os.path.join(out("rev-parse", "--absolute-git-dir"), "dev-workflow", "logs")
 
     def say(self, message):
@@ -245,8 +305,12 @@ class Dispatcher:
 
     # agents and checks
 
-    def run_agent(self, agent, prompt, label):
-        cmd = [self.a.claude, "-p", prompt, "--agent", agent, *shlex.split(self.a.claude_args)]
+    def run_agent(self, agent, prompt, label, max_turns=0):
+        """Run one agent. Returns (exit code, stdout, stderr, log path)."""
+        cmd = [self.a.claude, "-p", prompt, "--agent", agent]
+        if max_turns:
+            cmd += ["--max-turns", str(max_turns)]
+        cmd += shlex.split(self.a.claude_args)
         os.makedirs(self.logdir, exist_ok=True)
         log = os.path.join(self.logdir, f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{label}.log")
         self.say(f"running {agent} ({label}); log: {log}")
@@ -261,7 +325,7 @@ class Dispatcher:
             raise DispatchError(f"'{self.a.claude}' not found; pass --claude with the path to Claude Code")
         with open(log, "w", encoding="utf-8") as f:
             f.write(f"$ {shlex.join(cmd)}\nexit: {code}\n\n--- stdout\n{stdout}\n--- stderr\n{stderr}\n")
-        return code, stdout, log
+        return code, stdout, stderr, log
 
     def run_checks(self):
         failures = []
@@ -307,21 +371,75 @@ class Dispatcher:
         self.say(f"{iid}: left as {status}; its work is on branch {branch}")
         return status
 
-    def save_review(self, iid, round_no, verdict, text):
+    def file_findings(self, iid):
+        """On the base branch, add each pre-existing problem the reviewer reported as a draft item."""
+        if not self.found:
+            return
+        found, self.found = self.found, []
+        data = read_backlog()
+        items = data["items"]
+        known = "\n".join(i.get("notes", "") for i in items if isinstance(i, dict))
+        numbers = [int(m.group(1)) for i in items if isinstance(i, dict)
+                   for m in [re.search(r"(\d+)$", str(i.get("id", "")))] if m]
+        prefix = next((m.group(1) for i in items for m in [re.match(r"(\D*)\d+$", str(i.get("id", "")))] if m), "T-")
+        priority = max([i.get("priority", 1) for i in items if isinstance(i.get("priority"), int)] or [1])
+        added = 0
+        for text in found:
+            if text in known:
+                continue
+            numbers.append(max(numbers or [0]) + 1)
+            title = re.sub(r"\s+", " ", text.splitlines()[0]).strip("`* ")
+            items.append({
+                "id": f"{prefix}{numbers[-1]:03d}",
+                "title": title if len(title) <= 80 else title[:77] + "...",
+                "requirements": [],
+                "priority": priority,
+                "depends_on": [],
+                "status": "draft",
+                "verify": ["check: decide in refinement"],
+                "notes": f"Pre-existing problem the reviewer found while reviewing {iid}:\n{text}",
+            })
+            known += "\n" + text
+            added += 1
+        if added:
+            write_backlog(data)
+            commit_all(f"{iid}: {added} pre-existing problem(s) from the review, as draft items")
+            self.push(self.a.base)
+            self.say(f"{iid}: added {added} draft item(s) for pre-existing problems")
+
+    def review_rounds_so_far(self, iid):
+        path = os.path.join(REVIEWS_DIR, f"{iid}.md")
+        if not os.path.exists(path):
+            return 0
+        with open(path, encoding="utf-8") as f:
+            return max([int(n) for n in ROUND_HEADING.findall(f.read())] or [0])
+
+    def save_review(self, iid, round_no, verdict, text, sha=None):
         os.makedirs(REVIEWS_DIR, exist_ok=True)
         heading = "approved" if verdict == "APPROVE" else "changes requested"
+        reviewed = f"Reviewed commit: {sha}\n\n" if sha else ""
         with open(os.path.join(REVIEWS_DIR, f"{iid}.md"), "a", encoding="utf-8") as f:
-            f.write(f"\n## Round {round_no}: {heading} ({datetime.date.today()})\n\n{text.strip()}\n")
+            f.write(f"\n## Round {round_no}: {heading} ({datetime.date.today()})\n\n{reviewed}{text.strip()}\n")
+
+    def unmentioned_files(self, since, previous_review):
+        """Files the fix commits changed that no finding of the previous review mentions."""
+        changed = out("diff", "--name-only", f"{since}..HEAD").splitlines()
+        return [path for path in changed
+                if not path.startswith("tasks/")
+                and path not in previous_review and os.path.basename(path) not in previous_review]
 
     # one item
 
-    def review(self, item, round_no):
-        """Return (verdict, text); verdict is None when no usable review came back."""
+    def review(self, item, round_no, last=None):
+        """Review the branch. last is (round, commit, text) of the previous review in this run, if any.
+
+        Returns (verdict, text, sha). verdict is APPROVE, CHANGES, DISPUTE (the reviewer upheld a
+        finding the implementer disputed) or None (no usable review)."""
         iid = item["id"]
         try:
             errors, warnings = backlog_guard.check(self.a.base, DEFAULT_FILE)
         except backlog_guard.GuardError as e:
-            return None, f"backlog_guard.py could not run: {e}"
+            return None, f"backlog_guard.py could not run: {e}", None
         findings = []
         if errors:
             findings.append("backlog_guard.py found changes agents may not make:\n"
@@ -329,25 +447,42 @@ class Dispatcher:
         findings += self.run_checks()
         git("clean", "-fdq")
         if findings:
-            return "CHANGES", ("The automatic checks failed, so the reviewer was not run.\n\n"
-                               + "\n\n".join(f"{n}. {f}" for n, f in enumerate(findings, 1)))
+            return "CHANGES", ("The automatic checks failed, so the reviewer was not run.\n\n## Must fix\n"
+                               + "\n\n".join(f"{n}. {f}" for n, f in enumerate(findings, 1))), None
 
         head = out("rev-parse", "HEAD")
-        prompt = REVIEW_PROMPT.format(
-            iid=iid, title=item["title"], branch=f"item/{iid}", base=self.a.base, round=round_no,
-            reviews=REVIEWS_DIR, warnings="\n".join(f"- {w}" for w in warnings) or "- none")
-        code, stdout, log = self.run_agent(self.a.reviewer, prompt, f"{iid}-reviewer-{round_no}")
+        common = dict(iid=iid, title=item["title"], branch=f"item/{iid}", base=self.a.base, round=round_no,
+                      reviews=REVIEWS_DIR)
+        if last:
+            prev_round, prev_sha, prev_text = last
+            warnings = warnings + [f"changed in the fix commits, but no finding of round {prev_round} mentions it: {p}"
+                                   for p in self.unmentioned_files(prev_sha, prev_text)]
+            prompt = FOLLOWUP_PROMPT.format(prev=prev_round, sha=prev_sha,
+                                            warnings="\n".join(f"- {w}" for w in warnings) or "- none", **common)
+        else:
+            prompt = REVIEW_PROMPT.format(warnings="\n".join(f"- {w}" for w in warnings) or "- none", **common)
+        code, stdout, _, log = self.run_agent(self.a.reviewer, prompt, f"{iid}-reviewer-{round_no}",
+                                              self.a.reviewer_turns)
         changed = out("rev-parse", "HEAD") != head or bool(out("status", "--porcelain", "--untracked-files=no"))
         if changed:
             git("reset", "-q", "--hard", head)
         git("clean", "-fdq")
         if changed:
             return None, (f"The reviewer changed files, which it must not do. Its changes were discarded "
-                          f"and its review was not used; log: {log}")
+                          f"and its review was not used; log: {log}"), None
         verdict = parse_verdict(stdout)
         if verdict is None:
-            return None, f"The reviewer gave no verdict (exit {code}); log: {log}"
-        return verdict, stdout
+            return None, f"The reviewer gave no verdict (exit {code}); log: {log}", None
+
+        sections = parse_sections(stdout)
+        self.found += [e for e in sections.get("pre-existing", []) if e not in self.found]
+        text = stdout
+        if upheld_disputes(sections):
+            verdict = "DISPUTE"
+        elif verdict == "CHANGES" and "must fix" in sections and not sections["must fix"]:
+            verdict = "APPROVE"
+            text += "\n\n(The dispatcher approved: a send-back needs at least one \"Must fix\" finding.)"
+        return verdict, text, head
 
     def finish(self, item):
         iid, branch = item["id"], f"item/{item['id']}"
@@ -366,6 +501,7 @@ class Dispatcher:
 
     def process(self, item):
         iid, base, branch = item["id"], self.a.base, f"item/{item['id']}"
+        self.found = []
         if branch_exists(branch):
             self.say(f"{iid}: reusing branch {branch}")
             git("checkout", "-q", branch)
@@ -377,30 +513,43 @@ class Dispatcher:
         set_status(iid, "in_progress")
         commit_all(f"{iid}: start")
 
-        sent_back = 0
+        first = self.review_rounds_so_far(iid) + 1  # review rounds from earlier runs keep their numbers
+        sent_back, last = 0, None  # last: (round, commit, text) of the latest reviewer verdict in this run
         while True:
-            round_no = sent_back + 1
-            template = IMPLEMENT_PROMPT if sent_back == 0 else FIX_PROMPT
-            prompt = template.format(iid=iid, title=item["title"], branch=branch, base=base,
-                                     round=round_no - 1, reviews=REVIEWS_DIR)
-            code, _, log = self.run_agent(self.a.implementer, prompt, f"{iid}-implementer-{round_no}")
+            round_no = first + sent_back
+            if sent_back:
+                prompt = FIX_PROMPT.format(iid=iid, title=item["title"], branch=branch, round=round_no - 1,
+                                           reviews=REVIEWS_DIR)
+            else:
+                prompt = IMPLEMENT_PROMPT.format(iid=iid, title=item["title"], branch=branch, base=base)
+            code, stdout, stderr, log = self.run_agent(self.a.implementer, prompt, f"{iid}-implementer-{round_no}",
+                                                       self.a.implementer_turns)
             commit_all(f"{iid}: changes the implementer left uncommitted")
             status = self.item_here(iid).get("status")
             if status in ("needs_input", "blocked"):
                 return self.leave(iid, status)
             if status != "in_review":
+                if self.a.implementer_turns and TURN_LIMIT.search(stdout + stderr):
+                    return self.leave(iid, "blocked", f"The implementer ran out of turns "
+                                      f"({self.a.implementer_turns}); the item is probably too big: split it. Log: {log}")
                 self.leave(iid, "blocked", f"The implementer stopped without setting in_review "
                                            f"(exit {code}); log: {log}")
                 if code != 0:
                     return "stop"  # likely a problem with Claude Code itself: don't run every item into it
                 return "blocked"
 
-            verdict, text = self.review(item, round_no)
+            verdict, text, sha = self.review(item, round_no, last)
             if verdict is None:
                 return self.leave(iid, "blocked", text)
-            self.save_review(iid, round_no, verdict, text)
+            self.save_review(iid, round_no, "APPROVE" if verdict == "APPROVE" else "CHANGES", text, sha)
             if verdict == "APPROVE":
                 return self.finish(item)
+            if verdict == "DISPUTE":
+                set_status(iid, "needs_input", f"The implementer disputed a finding and the reviewer upheld it "
+                                               f"in round {round_no}: you decide. See {REVIEWS_DIR}/{iid}.md "
+                                               f"on branch {branch}.")
+                commit_all(f"{iid}: review round {round_no}: disputed finding, sent to the user")
+                return self.leave(iid, "needs_input")
             sent_back += 1
             if sent_back > self.a.max_rounds:
                 set_status(iid, "needs_input", f"The reviewer asked for changes {sent_back} times; "
@@ -409,6 +558,8 @@ class Dispatcher:
                 return self.leave(iid, "needs_input")
             set_status(iid, "in_progress")
             commit_all(f"{iid}: review round {round_no}: changes requested")
+            if sha:  # a reviewer's verdict: later rounds only look at what changes after it
+                last = (round_no, sha, text)
 
     # the loop
 
@@ -459,6 +610,7 @@ class Dispatcher:
                 break
             try:
                 result = self.process(item)
+                self.file_findings(item["id"])
             except DispatchError:
                 if not is_dirty():
                     git("checkout", "-q", self.a.base, check=False)
@@ -477,7 +629,9 @@ def main():
     p.add_argument("--base", default="main")
     p.add_argument("--item", help="work on this item instead of the next ready one")
     p.add_argument("--max-items", type=int, default=1)
-    p.add_argument("--max-rounds", type=int, default=2)
+    p.add_argument("--max-rounds", type=int, default=1)
+    p.add_argument("--implementer-turns", type=int, default=150)
+    p.add_argument("--reviewer-turns", type=int, default=60)
     p.add_argument("--timeout", type=int, default=60, help="minutes")
     p.add_argument("--implementer", default="dev-workflow:implementer")
     p.add_argument("--reviewer", default="dev-workflow:reviewer")

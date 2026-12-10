@@ -1,6 +1,6 @@
 {
   "name": "dev-workflow",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Spec-driven workflow for coding projects: a planning skill for working out needs, requirements and the backlog with you; implementer and reviewer agents that build backlog items unattended; a dispatcher, a guard and refinement tools.",
   "author": {
     "name": "Dávid"

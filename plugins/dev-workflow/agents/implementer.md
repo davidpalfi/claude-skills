@@ -23,6 +23,12 @@ You implement one backlog item in a project that follows the working-from-specs 
 10. Set the item to `in_review` with a note saying what you did and anything the reviewer should look at, then commit everything.
 11. End with a short summary: what you built, which tests cover which criteria, and the verify results.
 
+## When the reviewer sent the item back
+The prompt names the review round in `tasks/reviews/<id>.md`.
+- Work only on its "Must fix" findings. Change only what they require: no refactoring, no other improvements, no files they don't concern. The reviewer is told about any file you change that no finding mentions.
+- "Pre-existing" and "Suggestions" are not yours to act on.
+- If you are sure a finding is wrong, don't fix it: dispute it. In the note you add when you set `in_review`, write `Dispute round <n> finding <m>:` and your reason. The reviewer then rules on it; if it upholds the finding, the user decides.
+
 ## When you can't finish
 Never wait for an answer, and never guess at a decision that is the user's: scope, behaviour the acceptance criteria don't settle, or a trade-off with lasting effects.
 - **needs_input**: write the question in a note, with the options you see and the one you'd pick. Set `needs_input`, commit what you have, and stop.
