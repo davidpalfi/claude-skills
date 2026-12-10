@@ -8,6 +8,16 @@
 - Test: <command>
 - Lint/format: <command>
 
+## Workflow commands
+This project uses the dev-workflow plugin (marketplace `davidpalfi-skills`, from `davidpalfi/claude-skills`).
+- Help: `/dev-workflow:help`
+- Run backlog items in this session: `/dev-workflow:dispatch --max-items 5 --push`
+- Run them from a terminal: `python3 tools/workflow/dispatch.py --max-items 5 --push`
+- Refinement: `/dev-workflow:refine`, or `python3 tools/workflow/agenda.py` for the agenda
+- Next ready item: `python3 tools/workflow/next_task.py`
+
+**If the plugin isn't loaded, stop.** When you're asked to run, dispatch, implement or review backlog items and the dev-workflow skills, agents or `/dev-workflow:` commands aren't available in this session, don't do the work another way: no building items yourself, no running the steps by hand, no pushing. Tell the user the plugin is missing and how to add it (`/plugin marketplace add davidpalfi/claude-skills`, then `/plugin install dev-workflow@davidpalfi-skills`, then restart), and wait. Items are built only by the implementer agent and merged only by the dispatcher, so the guard, the checks and the review always run.
+
 ## How work happens here
 This project is spec-driven: see the working-from-specs skill (dev-workflow plugin).
 - docs/brief.md: user needs (UN-n), scope, milestones. Only the user changes it.
@@ -33,6 +43,7 @@ This project is spec-driven: see the working-from-specs skill (dev-workflow plug
 
 ## Rules
 - Never commit secrets.
+- Never build, merge or push a backlog item's work outside the dispatcher (see Workflow commands).
 - Never change the brief, the requirements, tools/workflow/, .claude/, or the content of backlog items. Propose changes in notes or as new draft items.
 - If a decision is the user's to make, don't guess: write the question in the item's notes and set it to needs_input.
 <Project-specific conventions.>

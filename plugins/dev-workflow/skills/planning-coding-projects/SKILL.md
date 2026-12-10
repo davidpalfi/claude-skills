@@ -93,6 +93,11 @@ Avoid editing items that are `in_progress` or `in_review` while the dispatcher r
 
 After a run, the agenda (Part 2) shows what's waiting on the user.
 
+## Updating a project to a newer plugin version
+1. Copy the tools again (Part 1 step 6).
+2. Compare the project's `CLAUDE.md` with [templates/CLAUDE.md](templates/CLAUDE.md) and bring over new sections and rules, such as "Workflow commands" (2.3.0), which stops a session from building items by hand when the plugin isn't loaded. Keep the project's own commands and conventions.
+3. Commit: `Update to dev-workflow <version>`.
+
 ## Upgrading from version 1
 
 1. Copy the tools (Part 1 step 6); `next_task.py` is replaced, the others are new.

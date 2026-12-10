@@ -1,5 +1,11 @@
 # Changelog
 
+## dev-workflow 2.3.0 (2026-12-10)
+Found by a first cloud session, where the plugin wasn't loaded and the session began building an item by hand, without the guard, the checks gate or the reviewer.
+- The CLAUDE.md template has a "Workflow commands" section: the plugin's commands and scripts, and a rule that a session must stop and say so when it's asked to run backlog items but the plugin isn't loaded. It lives in the project, so it holds even when the plugin is missing. A new rule: never build, merge or push an item's work outside the dispatcher.
+- New command `/dev-workflow:help [question]`: a quick reference of the commands, scripts and the usual flow.
+- The planning skill says how to update a project to a newer plugin version, including bringing over new CLAUDE.md sections.
+
 ## dev-workflow 2.2.0 (2026-12-10)
 A Claude Code session can now be the dispatcher, for example a cloud session you follow from your phone.
 - New skill `dispatching-the-backlog` and command `/dev-workflow:dispatch`. The session runs the implementer and reviewer as subagents, each with a fresh context, and calls `dispatch.py session` steps between them.

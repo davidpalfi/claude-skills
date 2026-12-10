@@ -32,6 +32,7 @@ A spec-driven way to run coding projects: you work out the needs, requirements a
 | Skill | `dispatching-the-backlog` | Makes a session the dispatcher: it runs the implementer and reviewer as subagents, each with a fresh context, while `dispatch.py session` decides every outcome. For cloud sessions, or any session you want to watch. |
 | Command | `/dev-workflow:refine` | Starts a backlog refinement session from the agenda. |
 | Command | `/dev-workflow:dispatch` | Starts the dispatching-the-backlog skill in this session. |
+| Command | `/dev-workflow:help` | A quick reference: commands, scripts and the usual flow. Add a question: `/dev-workflow:help how do I run it overnight?` |
 
 Tools copied into each project's `tools/workflow/`:
 
@@ -143,7 +144,7 @@ Differences from a terminal run:
 - If the session ends mid-run, nothing is lost: each item ends with a commit. `dispatch.py session status` shows where a run stopped; a new session continues it, or starts again with `session start --restart`.
 
 For a cloud session:
-- The session needs the dev-workflow plugin: the project's `.claude/settings.json` enables it, so the cloud session must be able to fetch this marketplace's repository.
+- The session needs the dev-workflow plugin: the project's `.claude/settings.json` enables it, so the cloud session must be able to fetch this marketplace's repository. If the plugin isn't loaded, the project's `CLAUDE.md` (from the 2.3.0 template) tells the session to stop and say so, instead of building items by hand without the guard and the review.
 - Give the cloud environment a setup script that installs the project's dependencies (for example `python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt`), and network access to the package registry.
 
 ## Safety
