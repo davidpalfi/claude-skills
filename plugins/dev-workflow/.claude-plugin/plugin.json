@@ -1,6 +1,8 @@
 {
   "name": "dev-workflow",
-  "version": "1.0.0",
-  "description": "Workflow for running coding projects: GitHub repo setup, living spec, short task list, verification and maintenance.",
-  "author": { "name": "Dávid" }
+  "version": "1.1.0",
+  "description": "Workflow for running coding projects: GitHub repo setup, user needs to requirements to tests, a prioritized JSON backlog, and a short progress handoff file.",
+  "author": {
+    "name": "Dávid"
+  }
 }

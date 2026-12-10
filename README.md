@@ -21,7 +21,7 @@ Pull the latest changes later with:
 
 | Plugin | Skills | What it does |
 |---|---|---|
-| `dev-workflow` | `managing-coding-projects` | Runs a coding project through its whole lifetime: GitHub repo setup, brief, living spec, short task list, per-task workflow with verification, and maintenance. |
+| `dev-workflow` | `managing-coding-projects` | Runs a coding project through its whole lifetime: GitHub repo setup, user needs → requirements with acceptance criteria → requirement-named tests, a prioritized `tasks/backlog.json` agents pick work from, and a short `tasks/progress.md` handoff file. Includes `next_task.py` (picks the next ready item) and `trace.py` (finds requirements without tests or backlog items). |
 
 ## Layout
 
@@ -29,6 +29,7 @@ Pull the latest changes later with:
 .claude-plugin/marketplace.json      # the catalog
 plugins/<plugin>/.claude-plugin/plugin.json
 plugins/<plugin>/skills/<skill>/SKILL.md
+plugins/<plugin>/skills/<skill>/scripts/   # optional helper scripts
 ```
 
 ## Adding a skill
