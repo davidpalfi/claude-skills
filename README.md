@@ -8,13 +8,13 @@ In Claude Code:
 
 ```
 /plugin marketplace add davidpalfi/claude-skills
-/plugin install dev-workflow@david-skills
+/plugin install dev-workflow@davidpalfi-skills
 ```
 
 Pull the latest changes later with:
 
 ```
-/plugin marketplace update david-skills
+/plugin marketplace update davidpalfi-skills
 ```
 
 ## Plugins

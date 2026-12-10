@@ -1,5 +1,8 @@
 # Changelog
 
+## dev-workflow 2.1.2 (2026-12-10)
+- The marketplace is renamed from `david-skills` to `davidpalfi-skills`. Install with `dev-workflow@davidpalfi-skills`. Projects set up earlier: in `.claude/settings.json`, rename the `extraKnownMarketplaces` key to `davidpalfi-skills` and change `enabledPlugins` to `dev-workflow@davidpalfi-skills`.
+
 ## dev-workflow 2.1.1 (2026-12-10)
 Fixes found by running the agents headless (`claude -p --agent`) before a first pilot.
 - The agents' `skills: working-from-specs` line does not preload the skill when the agent runs as the main agent, which is how the dispatcher runs it. The agents and the dispatcher's prompts now load `dev-workflow:working-from-specs` with the Skill tool as their first step.

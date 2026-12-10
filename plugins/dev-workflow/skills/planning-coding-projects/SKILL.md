@@ -39,9 +39,9 @@ It makes the plugin available in every clone of the project and lets agents run 
 ```json
 {
   "extraKnownMarketplaces": {
-    "david-skills": { "source": { "source": "github", "repo": "davidpalfi/claude-skills" } }
+    "davidpalfi-skills": { "source": { "source": "github", "repo": "davidpalfi/claude-skills" } }
   },
-  "enabledPlugins": { "dev-workflow@david-skills": true },
+  "enabledPlugins": { "dev-workflow@davidpalfi-skills": true },
   "permissions": {
     "allow": [
       "Bash(npm test *)", "Bash(npm run lint *)",
