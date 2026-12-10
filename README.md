@@ -62,7 +62,13 @@ In a separate clone that nobody edits while it runs:
 git clone <repo-url> ~/src/<project>-night
 ```
 
-Install the project's dependencies there, then check what it would run first. This also checks that `claude` is found; if it isn't, open a new terminal (a fresh install adds itself to PATH only in new shells) or pass `--claude` with its path:
+Open Claude Code there once and accept the trust prompt, then quit it. In a folder Claude Code hasn't trusted, the project's `.claude/settings.json` isn't applied, so the agents' commands are denied; the dispatcher refuses to start in one:
+
+```bash
+cd ~/src/<project>-night && claude
+```
+
+Install the project's dependencies there, then check what it would run first. This also checks that `claude` is found and that the folder is trusted. If `claude` isn't found, open a new terminal (a fresh install adds itself to PATH only in new shells) or pass `--claude` with its path:
 
 ```bash
 python3 tools/workflow/dispatch.py --dry-run
@@ -122,7 +128,7 @@ Then try the result yourself: automated verify steps leave out the hands-on chec
 ## Safety
 
 The dispatcher runs Claude Code agents unattended: they edit files, run the commands your project allows, and commit.
-- Run it in a separate clone that you don't edit while it runs. It refuses to start on a working tree with uncommitted changes.
+- Run it in a separate clone that you don't edit while it runs, and that Claude Code trusts. It refuses to start on a working tree with uncommitted changes, or in a folder Claude Code hasn't trusted.
 - By default agents may edit files (`--permission-mode acceptEdits`); commands need allow rules in the project's `.claude/settings.json`. Keep those rules to the commands the project needs.
 - Use wider permissions (`--claude-args "--permission-mode bypassPermissions"`) only in an isolated container or VM.
 - Each agent run uses your Claude plan's usage. Start with `--dry-run`, then one item, and read the results before running more.

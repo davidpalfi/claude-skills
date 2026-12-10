@@ -25,7 +25,8 @@ An item that ends in needs_input or blocked gets that status and its notes on
 the base branch, and the next item starts. Its work stays on its branch, which
 is reused when the item is ready again.
 
-Run it from the project root, in a clone nobody edits while it runs. Agent
+Run it from the project root, in a clone nobody edits while it runs, that Claude Code
+trusts (open `claude` there once and accept the trust prompt). Agent
 output is logged in .git/dev-workflow/logs/. Commands an agent was denied
 (no allow rule in .claude/settings.json) are printed after its run and added
 to the notes of an item it could not finish.
@@ -199,6 +200,36 @@ def is_allowed(part, rules):
     return False
 
 
+def folder_trusted(root):
+    """Whether Claude Code has trusted this folder (or a folder above it).
+
+    Returns True, False, or None when Claude Code's config can't be read. In a folder that isn't
+    trusted, the project's .claude/settings.json is not applied, so its allow rules don't count."""
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    path = os.path.join(config_dir, ".claude.json") if config_dir else os.path.expanduser("~/.claude.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            projects = json.load(f).get("projects")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(projects, dict):
+        return None
+    trusted = set()
+    for folder, entry in projects.items():
+        if isinstance(entry, dict) and entry.get("hasTrustDialogAccepted"):
+            trusted.update({os.path.abspath(folder), os.path.realpath(folder)})
+    for start in {os.path.abspath(root), os.path.realpath(root)}:
+        folder = start
+        while True:
+            if folder in trusted:
+                return True
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                break
+            folder = parent
+    return False
+
+
 class AgentRun:
     """What one agent run returned. text is its final answer."""
 
@@ -223,23 +254,40 @@ class AgentRun:
             self.out_of_turns = bool(TURN_LIMIT.search(f"{stdout}\n{stderr}"))
 
     def denied_note(self, agent, rules=None):
-        """Which commands were denied. For Bash, only the parts no allow rule covers are shown."""
+        """Which commands were denied. For Bash, only the parts no allow rule covers are shown;
+        commands denied although a rule covers them are listed apart, since rules didn't apply."""
         if not self.denied:
             return ""
         rules = bash_allow_rules() if rules is None else rules
-        shown = []
+        missing, covered = [], []
+
+        def add(where, x):
+            x = x if len(x) <= 120 else x[:117] + "..."
+            if x not in where:
+                where.append(x)
         for d in self.denied:
-            parts = command_parts(d[len("Bash: "):]) if d.startswith("Bash: ") else None
-            missing = [x for x in parts if not is_allowed(x, rules)] if parts else []
-            for x in missing or [d]:
-                x = x if missing else d
-                x = x if len(x) <= 120 else x[:117] + "..."
-                if x not in shown:
-                    shown.append(x)
-        listed = ", ".join(f"`{x}`" for x in shown[:15])
-        more = f" and {len(shown) - 15} more" if len(shown) > 15 else ""
-        return (f"The {agent} was denied {len(self.denied)} command(s). Not covered by an allow rule in "
-                f".claude/settings.json: {listed}{more}. The full commands are in the log.")
+            command = d[len("Bash: "):] if d.startswith("Bash: ") else None
+            parts = command_parts(command) if command is not None else None
+            if not parts:
+                add(missing, d)
+                continue
+            uncovered = [x for x in parts if not is_allowed(x, rules)]
+            for x in uncovered:
+                add(missing, x)
+            if not uncovered:
+                add(covered, command)
+
+        def listing(items):
+            more = f" and {len(items) - 15} more" if len(items) > 15 else ""
+            return ", ".join(f"`{x}`" for x in items[:15]) + more
+        text = f"The {agent} was denied {len(self.denied)} command(s)."
+        if missing:
+            text += f" Not covered by an allow rule in .claude/settings.json: {listing(missing)}."
+        if covered:
+            text += (f" Denied although an allow rule covers them: {listing(covered)}. The allow rules "
+                     "were not applied: is this folder trusted in Claude Code (open `claude` here once and "
+                     "accept), or does a deny or ask rule in your user or local settings override them?")
+        return text + " The full commands are in the log."
 
 
 class DispatchError(Exception):
@@ -792,6 +840,16 @@ def main():
             print("error: the working tree has uncommitted or untracked files. Run the dispatcher "
                   "in a clean clone that nobody edits while it runs.", file=sys.stderr)
             return 2
+        trusted = folder_trusted(os.getcwd())
+        if trusted is False:
+            print(f"error: Claude Code has not trusted {os.getcwd()}, so the agents would run without the "
+                  "allow rules in .claude/settings.json and most commands would be denied. Open `claude` in "
+                  "this folder once and accept the trust prompt, then start the dispatcher again.", file=sys.stderr)
+            return 2
+        if trusted is None:
+            print("warning: could not read Claude Code's config (~/.claude.json) to check that this folder is "
+                  "trusted. If agents are denied commands that .claude/settings.json allows, open `claude` here "
+                  "once and accept the trust prompt.", file=sys.stderr)
         if out("rev-parse", "--abbrev-ref", "HEAD") != args.base:
             git("checkout", "-q", args.base)
     except DispatchError as e:

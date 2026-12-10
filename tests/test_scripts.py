@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "plugins", "dev-workflow", "skills", "planning-coding-projects", "scripts")
 sys.path.insert(0, SCRIPTS)
 
-from dispatch import AgentRun, command_parts, is_allowed, merge_backlogs  # noqa: E402
+from dispatch import AgentRun, command_parts, folder_trusted, is_allowed, merge_backlogs  # noqa: E402
 
 
 def item(iid, status="ready", priority=1, depends_on=None, requirements=None, **extra):
@@ -409,8 +409,15 @@ class DispatchTest(ProjectTest):
         os.chmod(self.stub, 0o755)
         self.state = os.path.join(self.tmp, "calls.json")
 
-    def dispatch(self, p, scenario, *args):
-        env = dict(os.environ, STUB_SCENARIO=scenario, STUB_STATE=self.state)
+    def trust(self, *folders):
+        """Write a Claude Code config that trusts these folders; dispatch() points at it."""
+        with open(os.path.join(self.tmp, ".claude.json"), "w") as f:
+            json.dump({"projects": {d: {"hasTrustDialogAccepted": True} for d in folders}}, f)
+
+    def dispatch(self, p, scenario, *args, trusted=True):
+        if trusted and not os.path.exists(os.path.join(self.tmp, ".claude.json")):
+            self.trust(p.dir)
+        env = dict(os.environ, STUB_SCENARIO=scenario, STUB_STATE=self.state, CLAUDE_CONFIG_DIR=self.tmp)
         return p.run("dispatch.py", "--claude", self.stub, "--implementer", "impl", "--reviewer", "rev",
                      *args, env=env)
 
@@ -651,6 +658,24 @@ class DispatchTest(ProjectTest):
         self.assertEqual(self.branches(p), ["main"])
         self.assertEqual(p.git("rev-parse", "HEAD").stdout, before)
 
+    def test_refuses_a_folder_claude_code_has_not_trusted(self):
+        p = self.project([item("T-001")])
+        self.trust("/somewhere/else")
+        before = p.git("rev-parse", "HEAD").stdout
+        r = self.dispatch(p, "approve")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("has not trusted", r.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.branches(p), ["main"])
+        self.assertEqual(p.git("rev-parse", "HEAD").stdout, before)
+
+    def test_unreadable_claude_config_only_warns(self):
+        p = self.project([item("T-001")])
+        r = self.dispatch(p, "approve", trusted=False)  # no .claude.json in CLAUDE_CONFIG_DIR
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("warning: could not read Claude Code's config", r.stderr)
+        self.assertEqual(p.status("T-001")["status"], "done")
+
     def test_refuses_dirty_tree(self):
         p = self.project([item("T-001")])
         p.write("scratch.txt", "x")
@@ -688,6 +713,35 @@ class DeniedCommandsTest(unittest.TestCase):
         self.assertIn("denied 3 command(s)", note)
         self.assertIn("`cat a.txt`, `tail -2`, `Bash: echo 'open`, `WebFetch`.", note)
         self.assertNotIn("git status", note)
+        self.assertNotIn("Denied although", note)
+
+    def test_commands_a_rule_covers_are_listed_apart(self):
+        denials = [{"tool_name": "Bash", "tool_input": {"command": ".venv/bin/python -m pytest -q"}},
+                   {"tool_name": "Bash", "tool_input": {"command": "cd /x; git add a"}}]
+        run = AgentRun(0, json.dumps({"type": "result", "result": "", "permission_denials": denials}), "", "log")
+        note = run.denied_note("implementer", [".venv/bin/python -m pytest *", "git add *"])
+        self.assertIn("Not covered by an allow rule in .claude/settings.json: `cd /x`.", note)
+        self.assertIn("Denied although an allow rule covers them: `.venv/bin/python -m pytest -q`.", note)
+        self.assertIn("trusted", note)
+
+
+class FolderTrustedTest(unittest.TestCase):
+    def test_trust_applies_to_subfolders(self):
+        tmp = tempfile.mkdtemp(prefix="dw-trust-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(os.path.join(tmp, ".claude.json"), "w") as f:
+            json.dump({"projects": {"/work/a": {"hasTrustDialogAccepted": True},
+                                    "/work/b": {"hasTrustDialogAccepted": False}}}, f)
+        old = os.environ.get("CLAUDE_CONFIG_DIR")
+        os.environ["CLAUDE_CONFIG_DIR"] = tmp
+        self.addCleanup(lambda: os.environ.pop("CLAUDE_CONFIG_DIR") if old is None
+                        else os.environ.__setitem__("CLAUDE_CONFIG_DIR", old))
+        self.assertTrue(folder_trusted("/work/a"))
+        self.assertTrue(folder_trusted("/work/a/sub"))
+        self.assertFalse(folder_trusted("/work/b"))
+        self.assertFalse(folder_trusted("/work/c"))
+        os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(tmp, "missing")
+        self.assertIsNone(folder_trusted("/work/a"))
 
 
 class AgendaTest(ProjectTest):

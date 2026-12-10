@@ -1,5 +1,11 @@
 # Changelog
 
+## dev-workflow 2.1.4 (2026-12-10)
+Fixes found when the dispatcher ran in a fresh clone.
+- In a folder Claude Code hasn't trusted, the project's `.claude/settings.json` isn't applied, so the agents' commands were denied even though allow rules covered them, and the item ended up blocked. The dispatcher now checks Claude Code's config (`~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json`) at startup and refuses to start in an untrusted folder (exit 2). If the config can't be read, it only warns.
+- The denial report lists commands that were denied although an allow rule covers them apart from those with no rule, with a hint to check the folder's trust and deny or ask rules.
+- The README guide and the planning skill say to open `claude` in the dispatcher's clone once and accept the trust prompt.
+
 ## dev-workflow 2.1.3 (2026-12-10)
 Fixes found by a first unattended run on a small project.
 - The implementer and reviewer chained commands (`;`, `&&`, pipes) and mixed in `cat`, `ls`, `echo` and `python3 -c`, so whole command lines were denied. Both agents now read files with Read, Grep and Glob, run one command per Bash call, and note a denied command instead of working around it.

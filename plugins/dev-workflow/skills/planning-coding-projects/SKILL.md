@@ -82,7 +82,7 @@ Avoid editing items that are `in_progress` or `in_review` while the dispatcher r
 ## Part 3: Running the agents
 
 **With the dispatcher** (unattended):
-1. Use a separate clone that nobody edits while it runs. The Claude Code it calls needs the dev-workflow plugin; `.claude/settings.json` enables it for anyone who trusts the project.
+1. Use a separate clone that nobody edits while it runs. Open `claude` in it once and accept the trust prompt: in a folder Claude Code hasn't trusted, `.claude/settings.json` isn't applied, so the agents' commands are denied, and the dispatcher refuses to start. The Claude Code it calls needs the dev-workflow plugin; `.claude/settings.json` enables it once the folder is trusted.
 2. Start with `python3 tools/workflow/dispatch.py --dry-run` to see the next item, then `python3 tools/workflow/dispatch.py` for one item, or `--max-items 5`. `--push` pulls main before each item and pushes after each change, so the user sees results on GitHub.
 3. Agent runs accept file edits; commands need the allow rules in `.claude/settings.json`. A command without one is denied, not asked about: the dispatcher prints the denied commands after each run and adds them to the notes of an item the implementer could not finish. Add allow rules for the ones the work needs and set the item back to `ready`. Wider permissions (`--claude-args "--permission-mode bypassPermissions"`) belong only in an isolated container or VM.
 4. If Claude Code can't find the agents, check their names under `/agents` and pass them with `--implementer` and `--reviewer`.
