@@ -42,6 +42,83 @@ Tools copied into each project's `tools/workflow/`:
 | `trace.py` | Finds requirements without tests or backlog items, and ids that point nowhere. |
 | `agenda.py` | Collects the refinement agenda: questions waiting on you, the ready queue, drafts, stale items, unmerged branches, lessons, trace gaps. |
 
+## Running it overnight
+
+Start the dispatcher before bed and find the backlog built in the morning. The dispatcher only builds; it never plans or decides. How much is done by morning depends on the planning you do before you start it.
+
+### 1. Before you start: plan the work
+- **Get every item you want built to `ready`.** The dispatcher skips `draft` items and items whose `depends_on` aren't `done`.
+- **Keep items small.** One fresh session must finish each one; an item that runs out of turns ends up `blocked`.
+- **Prefer a wide backlog to long dependency chains.** An item left at `needs_input` or `blocked` doesn't stop the run, but everything that depends on it waits until morning.
+- **Answer open questions now.** Anything an agent would have to ask you becomes `needs_input` and sits idle all night.
+
+### 2. Make sure commands won't be denied
+Agents can only run commands that `.claude/settings.json` allows. A command without an allow rule is denied, not asked about, and its item ends up `blocked`. Allow the whole toolchain (install, test, lint, build), then run one item while you're awake: the dispatcher prints any denied commands after each run.
+
+### 3. Start it
+In a separate clone that nobody edits while it runs:
+
+```bash
+git clone <repo-url> ~/src/<project>-night
+```
+
+Install the project's dependencies there, then check what it would run first:
+
+```bash
+python3 tools/workflow/dispatch.py --dry-run
+```
+
+Start the run in the background, with the Mac kept awake:
+
+```bash
+caffeinate -i nohup python3 tools/workflow/dispatch.py --max-items 30 --push > ~/src/<project>-night.log 2>&1 &
+```
+
+- **Write the log outside the clone.** A log file inside it is an untracked file, and the dispatcher refuses to start (exit code 2).
+- `caffeinate -i` keeps macOS from sleeping. Keep the machine plugged in. On Linux, use `systemd-inhibit` or turn off suspend.
+- `--push` pushes after each item, so you can follow progress on GitHub from your phone.
+- `--max-items` caps how many items the run takes on, and with it how much usage it spends: each item is a full implementer session plus a reviewer session.
+- Make sure Claude Code is signed in and your plan has usage left: if it runs out mid-run, the run stops.
+
+### 4. Follow the progress
+Watch the live summary, one `[dispatch] …` line per step (`running …`, `T-003: done and merged into main`, `T-004: left as needs_input`):
+
+```bash
+tail -f ~/src/<project>-night.log
+```
+
+Each agent run has its own full log; the summary prints its path when the run starts. To list them, newest first:
+
+```bash
+ls -t ~/src/<project>-night/.git/dev-workflow/logs/
+```
+
+Check whether it is still running:
+
+```bash
+pgrep -fl dispatch.py
+```
+
+### 5. See whether it finished
+- The shell reports the background job ending: exit 0 means done or nothing left to run; 1 means it stopped on a problem; 2 means it couldn't start.
+- The last lines of the log say why it stopped:
+  - `nothing ready: …` means there was no ready item left to take, either because everything is done or because the rest is waiting on you.
+  - `stopping: …` means a problem stopped the run.
+
+### 6. In the morning
+Run the agenda and go through it in a refinement session (`/dev-workflow:refine`):
+
+```bash
+python3 tools/workflow/agenda.py
+```
+
+It lists:
+- items waiting on you, with their questions in the notes;
+- drafts made from the reviewer's findings in code the items didn't touch;
+- items that ran out of review rounds or turns.
+
+Then try the result yourself: automated verify steps leave out the hands-on check.
+
 ## Safety
 
 The dispatcher runs Claude Code agents unattended: they edit files, run the commands your project allows, and commit.
