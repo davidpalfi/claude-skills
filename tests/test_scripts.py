@@ -744,6 +744,140 @@ class FolderTrustedTest(unittest.TestCase):
         self.assertIsNone(folder_trusted("/work/a"))
 
 
+class SessionTest(ProjectTest):
+    """dispatch.py session: the steps a dispatcher session calls between its subagents."""
+
+    def step(self, p, *args, stdin=None):
+        return subprocess.run([sys.executable, "tools/workflow/dispatch.py", "session", *args], cwd=p.dir,
+                              capture_output=True, text=True, input=stdin)
+
+    def action(self, r):
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return re.search(r"^ACTION: (\S+)", r.stdout, re.MULTILINE).group(1)
+
+    def implement(self, p, iid, status="in_review", n=1):
+        """What an implementer subagent leaves behind."""
+        tag = iid.replace("-", "")
+        p.write(f"src/{tag}_{n}.py", "x = 1\n")
+        p.write(f"tests/test_{tag}_{n}.py", "def test_REQ001():\n    assert True\n")
+        p.run("set_status.py", iid, status)
+        p.commit(f"{iid}: work {n}")
+
+    def review(self, p, text):
+        path = os.path.join(p.dir, ".git", "dev-workflow", "review.md")
+        with open(path, "w") as f:
+            f.write(text)
+        return self.step(p, "reviewed", path)
+
+    def test_full_item_approved_and_merged(self):
+        p = self.project([item("T-001"), item("T-002", priority=2)], checks=["python3 -m compileall -q src tests"])
+        r = self.step(p, "start", "--max-items", "1")
+        self.assertEqual(self.action(r), "run-agent")
+        self.assertIn("AGENT: dev-workflow:implementer", r.stdout)
+        self.assertIn("Implement backlog item T-001", r.stdout)
+        self.assertEqual(p.git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip(), "item/T-001")
+        self.implement(p, "T-001")
+        r = self.step(p, "implemented")
+        self.assertEqual(self.action(r), "run-agent")
+        self.assertIn("AGENT: dev-workflow:reviewer", r.stdout)
+        self.assertIn("review.md", r.stdout)
+        r = self.review(p, "## Must fix\nNone.\n\n## Pre-existing\n- src/old.py:1 - x is unused.\n\nVERDICT: APPROVE")
+        self.assertEqual(self.action(r), "next")
+        self.assertEqual(p.status("T-001")["status"], "done")
+        self.assertEqual(p.git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip(), "main")
+        self.assertIn("## Round 1: approved", p.read("tasks/reviews/T-001.md"))
+        self.assertTrue(any("x is unused" in i.get("notes", "") for i in p.backlog()["items"]))
+        r = self.step(p, "next")
+        self.assertEqual(self.action(r), "done")
+        self.assertIn("T-001 done", r.stdout)
+        self.assertEqual(p.status("T-002")["status"], "ready")
+
+    def test_steps_out_of_order_are_refused(self):
+        p = self.project([item("T-001")])
+        self.step(p, "start")
+        r = self.review(p, "VERDICT: APPROVE")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("out of order", r.stderr)
+        self.assertEqual(self.step(p, "next").returncode, 1)
+        self.assertIn("in progress on T-001", self.step(p, "start").stderr)
+
+    def test_failing_checks_send_the_item_back_and_the_cap_holds(self):
+        p = self.project([item("T-001")], checks=["python3 -c 'raise SystemExit(1)'"])
+        self.step(p, "start", "--max-rounds", "1")
+        self.implement(p, "T-001")
+        r = self.step(p, "implemented")
+        self.assertEqual(self.action(r), "run-agent")
+        self.assertIn("AGENT: dev-workflow:implementer", r.stdout)
+        self.assertIn("The reviewer asked for changes", r.stdout)
+        self.implement(p, "T-001", n=2)
+        r = self.step(p, "implemented")
+        self.assertEqual(self.action(r), "next")
+        self.assertEqual(p.status("T-001")["status"], "needs_input")
+
+    def test_changes_without_must_fix_counts_as_approval_and_disputes_go_to_the_user(self):
+        p = self.project([item("T-001"), item("T-002", priority=2)])
+        self.step(p, "start", "--max-items", "2")
+        self.implement(p, "T-001")
+        self.step(p, "implemented")
+        self.assertEqual(self.action(self.review(p, "## Must fix\nNone.\n\nVERDICT: CHANGES")), "next")
+        self.assertEqual(p.status("T-001")["status"], "done")
+        self.step(p, "next")
+        self.implement(p, "T-002")
+        self.step(p, "implemented")
+        r = self.review(p, "## Must fix\nNone.\n\n## Disputes\n- Round 1, finding 1: upheld - no.\n\nVERDICT: CHANGES")
+        self.assertEqual(self.action(r), "next")
+        self.assertEqual(p.status("T-002")["status"], "needs_input")
+
+    def test_reviewer_changes_are_discarded_and_block_the_item(self):
+        p = self.project([item("T-001")])
+        self.step(p, "start")
+        self.implement(p, "T-001")
+        self.step(p, "implemented")
+        p.write("src/sneaky.py", "y = 2\n")
+        p.commit("reviewer edit")
+        r = self.review(p, "VERDICT: APPROVE")
+        self.assertEqual(self.action(r), "next")
+        self.assertEqual(p.status("T-001")["status"], "blocked")
+        self.assertNotIn("item/T-001", p.git("log", "--oneline", "main").stdout)
+
+    def test_review_on_stdin_and_empty_review(self):
+        p = self.project([item("T-001")])
+        self.step(p, "start")
+        self.implement(p, "T-001")
+        self.step(p, "implemented")
+        self.assertIn("empty", self.step(p, "reviewed", "-", stdin="  \n").stderr)
+        self.assertEqual(self.action(self.step(p, "reviewed", "-", stdin="VERDICT: APPROVE")), "next")
+        self.assertEqual(p.status("T-001")["status"], "done")
+
+    def test_needs_input_from_the_implementer(self):
+        p = self.project([item("T-001")])
+        self.step(p, "start")
+        p.run("set_status.py", "T-001", "needs_input", "--note", "Question: which colour?")
+        p.commit("question")
+        self.assertEqual(self.action(self.step(p, "implemented")), "next")
+        self.assertEqual(p.status("T-001")["status"], "needs_input")
+
+    def test_agent_over_the_time_limit_is_left_for_the_user(self):
+        p = self.project([item("T-001")])
+        self.step(p, "start", "--timeout", "5")
+        path = os.path.join(p.dir, ".git", "dev-workflow", "session.json")
+        with open(path) as f:
+            state = json.load(f)
+        state["phase_started"] = "2000-01-01T00:00:00"
+        with open(path, "w") as f:
+            json.dump(state, f)
+        self.implement(p, "T-001")
+        self.assertEqual(self.action(self.step(p, "implemented")), "next")
+        self.assertEqual(p.status("T-001")["status"], "blocked")
+        self.assertIn("over the 5-minute limit", p.status("T-001")["notes"])
+
+    def test_nothing_ready(self):
+        p = self.project([item("T-001", status="draft")])
+        r = self.step(p, "start")
+        self.assertEqual(self.action(r), "done")
+        self.assertIn("nothing ready", r.stdout)
+
+
 class AgendaTest(ProjectTest):
     def test_lists_what_needs_the_user(self):
         p = self.project([item("T-001", "needs_input", notes="Which colour?"), item("T-002", "draft"),

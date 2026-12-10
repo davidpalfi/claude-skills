@@ -1,5 +1,12 @@
 # Changelog
 
+## dev-workflow 2.2.0 (2026-12-10)
+A Claude Code session can now be the dispatcher, for example a cloud session you follow from your phone.
+- New skill `dispatching-the-backlog` and command `/dev-workflow:dispatch`. The session runs the implementer and reviewer as subagents, each with a fresh context, and calls `dispatch.py session` steps between them.
+- New `dispatch.py session start | implemented | reviewed | next | status`. The script keeps the run's state in `.git/dev-workflow/session.json`, checks that steps come in order, and decides every outcome as a terminal run does: branch, guard and checks, verdict, send-back cap, merge or leave for the user, pre-existing findings as drafts, push. `--timeout` leaves an item for the user when its agent ran longer than the limit.
+- The implementer and reviewer have `maxTurns` (150 and 60) in their definitions, so the caps hold however they are started. In a terminal run, `--implementer-turns` and `--reviewer-turns` still apply, but can't go above these.
+- The terminal dispatcher is rebuilt on the same steps; its behaviour is unchanged.
+
 ## dev-workflow 2.1.4 (2026-12-10)
 Fixes found when the dispatcher ran in a fresh clone.
 - In a folder Claude Code hasn't trusted, the project's `.claude/settings.json` isn't applied, so the agents' commands were denied even though allow rules covered them, and the item ended up blocked. The dispatcher now checks Claude Code's config (`~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json`) at startup and refuses to start in an untrusted folder (exit 2). If the config can't be read, it only warns.

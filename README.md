@@ -29,13 +29,15 @@ A spec-driven way to run coding projects: you work out the needs, requirements a
 | Skill | `working-from-specs` | Shared rules every role loads: the needs → requirements → tests chain, file formats, statuses, Definition of Ready, Definition of Done. |
 | Agent | `implementer` | Builds one ready item: tests from the acceptance criteria first, then code, verify steps, hand-off to review. Never waits for answers; asks through `needs_input`. |
 | Agent | `reviewer` | Read-only. Reruns the checks, matches tests to acceptance criteria, looks for weakened tests and scope creep, and answers `VERDICT: APPROVE` or `CHANGES`. |
+| Skill | `dispatching-the-backlog` | Makes a session the dispatcher: it runs the implementer and reviewer as subagents, each with a fresh context, while `dispatch.py session` decides every outcome. For cloud sessions, or any session you want to watch. |
 | Command | `/dev-workflow:refine` | Starts a backlog refinement session from the agenda. |
+| Command | `/dev-workflow:dispatch` | Starts the dispatching-the-backlog skill in this session. |
 
 Tools copied into each project's `tools/workflow/`:
 
 | Script | What it does |
 |---|---|
-| `dispatch.py` | Runs ready items one at a time: branch → implementer → guard and checks → reviewer → merge, or back to the implementer (once by default), or to you. Keeps reviews to the item's scope: only "Must fix" findings send an item back, later rounds see only the fix commits, problems in untouched code become draft items, and disputes go to you. |
+| `dispatch.py` | Runs ready items one at a time: branch → implementer → guard and checks → reviewer → merge, or back to the implementer (once by default), or to you. Keeps reviews to the item's scope: only "Must fix" findings send an item back, later rounds see only the fix commits, problems in untouched code become draft items, and disputes go to you. `dispatch.py session …` runs the same steps one at a time for a dispatcher session. |
 | `backlog_guard.py` | Fails on changes agents may not make (requirements, backlog content, statuses, protected folders); warns the reviewer about deleted, skipped or changed tests. |
 | `next_task.py` | Validates the backlog (including dependency loops) and picks the next ready item. |
 | `set_status.py` | Changes one item's status and notes without touching anything else. |
@@ -124,6 +126,25 @@ It lists:
 - items that ran out of review rounds or turns.
 
 Then try the result yourself: automated verify steps leave out the hands-on check.
+
+## Running it in a session (cloud or local)
+
+Instead of the script in a terminal, a Claude Code session can be the dispatcher: open a session on the repo, for example a cloud session you follow from the Claude app on your phone, and type:
+
+```
+/dev-workflow:dispatch --max-items 5 --push
+```
+
+The session runs each item's implementer and reviewer as subagents, so every agent starts with a fresh context. Between them it calls `dispatch.py session` steps, and those decide everything, exactly as a terminal run does: the branch, the guard and the checks, the verdict, the send-back cap, the merge and the push. The session can't merge an item the guard rejected or skip the round cap; it only runs the agents and passes on their answers.
+
+Differences from a terminal run:
+- The agents run inside the session, with its permissions, so there's no trust check: if the session can run a command, so can they.
+- The implementer and reviewer stop after 150 and 60 turns (`maxTurns` in their definitions). `--timeout` (minutes per agent run) can't stop a running agent; an item whose agent took longer is left for you instead of going on.
+- If the session ends mid-run, nothing is lost: each item ends with a commit. `dispatch.py session status` shows where a run stopped; a new session continues it, or starts again with `session start --restart`.
+
+For a cloud session:
+- The session needs the dev-workflow plugin: the project's `.claude/settings.json` enables it, so the cloud session must be able to fetch this marketplace's repository.
+- Give the cloud environment a setup script that installs the project's dependencies (for example `python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt`), and network access to the package registry.
 
 ## Safety
 

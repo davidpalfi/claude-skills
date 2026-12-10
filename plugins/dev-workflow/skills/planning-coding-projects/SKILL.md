@@ -89,7 +89,7 @@ Avoid editing items that are `in_progress` or `in_review` while the dispatcher r
 5. Limits keep runs from going on: an item is sent back to the implementer at most once (`--max-rounds`), and each run has a turn limit (`--implementer-turns 150`, `--reviewer-turns 60`) and a time limit (`--timeout 60` minutes). An item that hits one goes to you instead of looping.
 6. Logs are in `.git/dev-workflow/logs/`. Each run costs a full agent session, so start with a few items and look at the results before running more.
 
-**Without the dispatcher** (one item, with the user watching): ask for the `implementer` agent on the item, then the `reviewer` agent on it. On APPROVE, set the item to `done` with `set_status.py` and merge its branch; on CHANGES, give the findings to the implementer.
+**In a session** (cloud, or local with the user watching): use the dispatching-the-backlog skill (`/dev-workflow:dispatch --max-items 5 --push`). The session runs the agents as subagents and `dispatch.py session` decides every outcome, with the same rules as the script. Don't run the agents and merge by hand: that skips the guard and the round cap.
 
 After a run, the agenda (Part 2) shows what's waiting on the user.
 

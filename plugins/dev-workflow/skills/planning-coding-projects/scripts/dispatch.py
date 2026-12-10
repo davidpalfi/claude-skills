@@ -612,16 +612,13 @@ class Dispatcher:
 
     # one item
 
-    def review(self, item, round_no, last=None):
-        """Review the branch. last is (round, commit, text) of the previous review in this run, if any.
-
-        Returns (verdict, text, sha). verdict is APPROVE, CHANGES, DISPUTE (the reviewer upheld a
-        finding the implementer disputed) or None (no usable review)."""
-        iid = item["id"]
+    def gate(self):
+        """The guard and the checks. Returns ("passed", warnings), ("failed", review text with the
+        findings) or ("error", why the guard could not run)."""
         try:
             errors, warnings = backlog_guard.check(self.a.base, DEFAULT_FILE)
         except backlog_guard.GuardError as e:
-            return None, f"backlog_guard.py could not run: {e}", None
+            return "error", f"backlog_guard.py could not run: {e}"
         findings = []
         if errors:
             findings.append("backlog_guard.py found changes agents may not make:\n"
@@ -629,46 +626,64 @@ class Dispatcher:
         findings += self.run_checks()
         git("clean", "-fdq")
         if findings:
-            return "CHANGES", ("The automatic checks failed, so the reviewer was not run.\n\n## Must fix\n"
-                               + "\n\n".join(f"{n}. {f}" for n, f in enumerate(findings, 1))), None
+            return "failed", ("The automatic checks failed, so the reviewer was not run.\n\n## Must fix\n"
+                              + "\n\n".join(f"{n}. {f}" for n, f in enumerate(findings, 1)))
+        return "passed", warnings
 
-        head = out("rev-parse", "HEAD")
+    def review_prompt(self, item, round_no, last, warnings):
+        iid = item["id"]
         common = dict(iid=iid, title=item["title"], branch=f"item/{iid}", base=self.a.base, round=round_no,
                       reviews=REVIEWS_DIR)
         if last:
             prev_round, prev_sha, prev_text = last
             warnings = warnings + [f"changed in the fix commits, but no finding of round {prev_round} mentions it: {p}"
                                    for p in self.unmentioned_files(prev_sha, prev_text)]
-            prompt = FOLLOWUP_PROMPT.format(prev=prev_round, sha=prev_sha,
-                                            warnings="\n".join(f"- {w}" for w in warnings) or "- none", **common)
-        else:
-            prompt = REVIEW_PROMPT.format(warnings="\n".join(f"- {w}" for w in warnings) or "- none", **common)
-        run = self.run_agent(self.a.reviewer, prompt, f"{iid}-reviewer-{round_no}", self.a.reviewer_turns)
-        log = run.log
+            return FOLLOWUP_PROMPT.format(prev=prev_round, sha=prev_sha,
+                                          warnings="\n".join(f"- {w}" for w in warnings) or "- none", **common)
+        return REVIEW_PROMPT.format(warnings="\n".join(f"- {w}" for w in warnings) or "- none", **common)
+
+    def judge(self, answer, head, no_verdict, denied=""):
+        """Check that the reviewer changed nothing since head, then read its answer.
+
+        Returns (verdict, text, sha) as review() does. no_verdict explains a missing verdict."""
         changed = out("rev-parse", "HEAD") != head or bool(out("status", "--porcelain", "--untracked-files=no"))
         if changed:
             git("reset", "-q", "--hard", head)
         git("clean", "-fdq")
         if changed:
-            return None, (f"The reviewer changed files, which it must not do. Its changes were discarded "
-                          f"and its review was not used; log: {log}"), None
-        verdict = parse_verdict(run.text)
+            return None, ("The reviewer changed files, which it must not do. Its changes were discarded "
+                          f"and its review was not used. {no_verdict}").strip(), None
+        verdict = parse_verdict(answer)
         if verdict is None:
-            why = " It ran out of turns." if run.out_of_turns else ""
-            return None, " ".join(filter(None, [f"The reviewer gave no verdict (exit {run.code}).{why}",
-                                                 run.denied_note("reviewer"), f"Log: {log}"])), None
-
-        sections = parse_sections(run.text)
+            return None, " ".join(filter(None, ["The reviewer gave no verdict.", no_verdict, denied])), None
+        sections = parse_sections(answer)
         self.found += [e for e in sections.get("pre-existing", []) if e not in self.found]
-        text = run.text
-        if run.denied:
-            text += f"\n\n(Dispatcher: {run.denied_note('reviewer')})"
+        text = answer
+        if denied:
+            text += f"\n\n(Dispatcher: {denied})"
         if upheld_disputes(sections):
             verdict = "DISPUTE"
         elif verdict == "CHANGES" and "must fix" in sections and not sections["must fix"]:
             verdict = "APPROVE"
             text += "\n\n(The dispatcher approved: a send-back needs at least one \"Must fix\" finding.)"
         return verdict, text, head
+
+    def review(self, item, round_no, last=None):
+        """Review the branch. last is (round, commit, text) of the previous review in this run, if any.
+
+        Returns (verdict, text, sha). verdict is APPROVE, CHANGES, DISPUTE (the reviewer upheld a
+        finding the implementer disputed) or None (no usable review)."""
+        iid = item["id"]
+        result, payload = self.gate()
+        if result == "error":
+            return None, payload, None
+        if result == "failed":
+            return "CHANGES", payload, None
+        head = out("rev-parse", "HEAD")
+        prompt = self.review_prompt(item, round_no, last, payload)
+        run = self.run_agent(self.a.reviewer, prompt, f"{iid}-reviewer-{round_no}", self.a.reviewer_turns)
+        why = f"(exit {run.code}){' It ran out of turns.' if run.out_of_turns else ''} Log: {run.log}"
+        return self.judge(run.text, head, why, run.denied_note("reviewer"))
 
     def finish(self, item):
         iid, branch = item["id"], f"item/{item['id']}"
@@ -685,7 +700,9 @@ class Dispatcher:
         self.say(f"{iid}: done and merged into {self.a.base}")
         return "done"
 
-    def process(self, item):
+    def prepare(self, item):
+        """Create or reuse the item's branch and mark the item in progress. Returns the first review
+        round's number, or a final status if the branch could not be brought up to date."""
         iid, base, branch = item["id"], self.a.base, f"item/{item['id']}"
         self.found = []
         if branch_exists(branch):
@@ -698,54 +715,77 @@ class Dispatcher:
             git("checkout", "-q", "-b", branch, base)
         set_status(iid, "in_progress")
         commit_all(f"{iid}: start")
+        return self.review_rounds_so_far(iid) + 1  # review rounds from earlier runs keep their numbers
 
-        first = self.review_rounds_so_far(iid) + 1  # review rounds from earlier runs keep their numbers
+    def implement_prompt(self, item, round_no, sent_back):
+        iid, branch = item["id"], f"item/{item['id']}"
+        if sent_back:
+            return FIX_PROMPT.format(iid=iid, title=item["title"], branch=branch, round=round_no - 1,
+                                     reviews=REVIEWS_DIR)
+        return IMPLEMENT_PROMPT.format(iid=iid, title=item["title"], branch=branch, base=self.a.base)
+
+    def after_implementer(self, iid, code=0, out_of_turns=False, turns=0, denied="", log_note=""):
+        """Commit what the implementer left and read the status it set. Returns a final status
+        ("stop" for a failed run), or None when the item is in_review and goes on to the gate."""
+        commit_all(f"{iid}: changes the implementer left uncommitted")
+        status = self.item_here(iid).get("status")
+        if status in ("needs_input", "blocked"):
+            return self.leave(iid, status, denied or None)
+        if status == "in_review":
+            return None
+        if turns and out_of_turns:
+            return self.leave(iid, "blocked", " ".join(filter(None, [
+                f"The implementer ran out of turns ({turns}); the item is probably too big: split it.",
+                denied, log_note])))
+        self.leave(iid, "blocked", " ".join(filter(None, [
+            f"The implementer stopped without setting in_review (exit {code}).", denied, log_note])))
+        if code != 0:
+            return "stop"  # likely a problem with Claude Code itself: don't run every item into it
+        return "blocked"
+
+    def settle(self, item, round_no, verdict, text, sha, sent_back):
+        """Record one review round. Returns (result, sent_back): result is a final status, or "fix"
+        when the item goes back to the implementer."""
+        iid, branch = item["id"], f"item/{item['id']}"
+        if verdict is None:
+            return self.leave(iid, "blocked", text), sent_back
+        self.save_review(iid, round_no, "APPROVE" if verdict == "APPROVE" else "CHANGES", text, sha)
+        if verdict == "APPROVE":
+            return self.finish(item), sent_back
+        if verdict == "DISPUTE":
+            set_status(iid, "needs_input", f"The implementer disputed a finding and the reviewer upheld it "
+                                           f"in round {round_no}: you decide. See {REVIEWS_DIR}/{iid}.md "
+                                           f"on branch {branch}.")
+            commit_all(f"{iid}: review round {round_no}: disputed finding, sent to the user")
+            return self.leave(iid, "needs_input"), sent_back
+        sent_back += 1
+        if sent_back > self.a.max_rounds:
+            set_status(iid, "needs_input", f"The reviewer asked for changes {sent_back} times; "
+                                           f"see {REVIEWS_DIR}/{iid}.md on branch {branch}.")
+            commit_all(f"{iid}: review round {round_no}: changes requested, sent to the user")
+            return self.leave(iid, "needs_input"), sent_back
+        set_status(iid, "in_progress")
+        commit_all(f"{iid}: review round {round_no}: changes requested")
+        return "fix", sent_back
+
+    def process(self, item):
+        iid = item["id"]
+        first = self.prepare(item)
+        if isinstance(first, str):
+            return first
         sent_back, last = 0, None  # last: (round, commit, text) of the latest reviewer verdict in this run
         while True:
             round_no = first + sent_back
-            if sent_back:
-                prompt = FIX_PROMPT.format(iid=iid, title=item["title"], branch=branch, round=round_no - 1,
-                                           reviews=REVIEWS_DIR)
-            else:
-                prompt = IMPLEMENT_PROMPT.format(iid=iid, title=item["title"], branch=branch, base=base)
-            run = self.run_agent(self.a.implementer, prompt, f"{iid}-implementer-{round_no}",
-                                 self.a.implementer_turns)
-            log, denied = run.log, run.denied_note("implementer")
-            commit_all(f"{iid}: changes the implementer left uncommitted")
-            status = self.item_here(iid).get("status")
-            if status in ("needs_input", "blocked"):
-                return self.leave(iid, status, denied or None)
-            if status != "in_review":
-                if self.a.implementer_turns and run.out_of_turns:
-                    return self.leave(iid, "blocked", " ".join(filter(None, [
-                        f"The implementer ran out of turns ({self.a.implementer_turns}); "
-                        f"the item is probably too big: split it.", denied, f"Log: {log}"])))
-                self.leave(iid, "blocked", " ".join(filter(None, [
-                    f"The implementer stopped without setting in_review (exit {run.code}).", denied, f"Log: {log}"])))
-                if run.code != 0:
-                    return "stop"  # likely a problem with Claude Code itself: don't run every item into it
-                return "blocked"
-
+            run = self.run_agent(self.a.implementer, self.implement_prompt(item, round_no, sent_back),
+                                 f"{iid}-implementer-{round_no}", self.a.implementer_turns)
+            result = self.after_implementer(iid, run.code, run.out_of_turns, self.a.implementer_turns,
+                                            run.denied_note("implementer"), f"Log: {run.log}")
+            if result:
+                return result
             verdict, text, sha = self.review(item, round_no, last)
-            if verdict is None:
-                return self.leave(iid, "blocked", text)
-            self.save_review(iid, round_no, "APPROVE" if verdict == "APPROVE" else "CHANGES", text, sha)
-            if verdict == "APPROVE":
-                return self.finish(item)
-            if verdict == "DISPUTE":
-                set_status(iid, "needs_input", f"The implementer disputed a finding and the reviewer upheld it "
-                                               f"in round {round_no}: you decide. See {REVIEWS_DIR}/{iid}.md "
-                                               f"on branch {branch}.")
-                commit_all(f"{iid}: review round {round_no}: disputed finding, sent to the user")
-                return self.leave(iid, "needs_input")
-            sent_back += 1
-            if sent_back > self.a.max_rounds:
-                set_status(iid, "needs_input", f"The reviewer asked for changes {sent_back} times; "
-                                               f"see {REVIEWS_DIR}/{iid}.md on branch {branch}.")
-                commit_all(f"{iid}: review round {round_no}: changes requested, sent to the user")
-                return self.leave(iid, "needs_input")
-            set_status(iid, "in_progress")
-            commit_all(f"{iid}: review round {round_no}: changes requested")
+            result, sent_back = self.settle(item, round_no, verdict, text, sha, sent_back)
+            if result != "fix":
+                return result
             if sha:  # a reviewer's verdict: later rounds only look at what changes after it
                 last = (round_no, sha, text)
 
@@ -812,7 +852,259 @@ class Dispatcher:
         return 0
 
 
+# ---------------------------------------------------------------- session mode
+
+SESSION_HELP = """The dispatcher's steps for a Claude Code session that runs the agents itself, as subagents
+(the dev-workflow:dispatching-the-backlog skill). The session runs the agents; this script does
+everything else and decides every outcome, exactly as a full run does: it picks the item, makes the
+branch, runs the guard and the checks, reads the reviewer's verdict, caps the send-backs, merges or
+leaves the item for the user, and pushes.
+
+  dispatch.py session start [--max-items N] [--push] [--item T-007] [--max-rounds 1] [--timeout 60]
+  dispatch.py session implemented      after the implementer agent finished
+  dispatch.py session reviewed FILE    after the reviewer agent finished; FILE holds its answer,
+                                       unchanged (or - to read it from stdin)
+  dispatch.py session next             after an item ended, to start the next one
+  dispatch.py session status           where the run is
+
+Every step prints what to do next, ending with an ACTION line: run-agent, next or done.
+The run's state is in .git/dev-workflow/session.json. --timeout is minutes per agent run: an item
+whose agent took longer is left for the user instead of going on (nothing stops the agent itself)."""
+
+
+class SessionDispatcher(Dispatcher):
+    """Runs the dispatcher one step at a time, between agent runs that a Claude Code session does."""
+
+    def __init__(self, state):
+        super().__init__(argparse.Namespace(**state["options"]))
+        self.state = state
+        self.found = state.get("found", [])
+        self.path = os.path.join(os.path.dirname(self.logdir), "session.json")
+
+    def save(self):
+        self.state["found"] = self.found
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(self.state, f, indent=2)
+
+    @staticmethod
+    def load():
+        path = os.path.join(out("rev-parse", "--absolute-git-dir"), "dev-workflow", "session.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            raise DispatchError("no dispatcher session here: start one with `dispatch.py session start`")
+
+    # what the session does next
+
+    def instruct(self, agent, prompt, then):
+        self.save()
+        print(f"ACTION: run-agent\nAGENT: {agent}\nTHEN: {then}\nPROMPT:\n{prompt}")
+
+    def instruct_next(self):
+        self.save()
+        print("ACTION: next\nTHEN: python3 tools/workflow/dispatch.py session next")
+
+    def instruct_done(self, why):
+        self.state["item"] = None
+        self.save()
+        self.say(why)
+        handled = self.state.get("results", [])
+        if handled:
+            self.say("this run: " + ", ".join(f"{iid} {result}" for iid, result in handled))
+        print("ACTION: done")
+
+    def item(self):
+        iid = self.state.get("item")
+        if not iid:
+            raise DispatchError("no item in progress: run `dispatch.py session next`")
+        found = self.item_here(iid)
+        return {"id": iid, "title": found.get("title", self.state.get("title", ""))}
+
+    def expect(self, phase):
+        if self.state.get("phase") != phase:
+            raise DispatchError(f"out of order: the run expects `session {self.state.get('phase') or 'next'}`, "
+                                f"not this step. `dispatch.py session status` shows where it is.")
+
+    def over_time(self):
+        started = self.state.get("phase_started")
+        if not started or not self.a.timeout:
+            return None
+        minutes = (datetime.datetime.now() - datetime.datetime.fromisoformat(started)).total_seconds() / 60
+        if minutes > self.a.timeout:
+            return f"The agent run took {minutes:.0f} minutes, over the {self.a.timeout}-minute limit."
+        return None
+
+    def end_item(self, result):
+        iid = self.state["item"]
+        self.file_findings(iid)
+        self.state["results"] = self.state.get("results", []) + [[iid, result]]
+        self.state.update(item=None, phase=None, last=None, head=None)
+        if result == "stop":
+            return self.instruct_done("stopping: the implementer's run failed; check it before going on")
+        return self.instruct_next()
+
+    def ask_implementer(self, item):
+        self.state.update(phase="implemented", phase_started=datetime.datetime.now().isoformat())
+        round_no = self.state["first"] + self.state["sent_back"]
+        self.say(f"{item['id']}: {'fix round' if self.state['sent_back'] else 'implement'} (round {round_no})")
+        self.instruct(self.a.implementer, self.implement_prompt(item, round_no, self.state["sent_back"]),
+                      "python3 tools/workflow/dispatch.py session implemented")
+
+    # the steps
+
+    def next(self):
+        self.expect(None)
+        if len(self.state.get("results", [])) >= self.a.max_items:
+            return self.instruct_done(f"done: handled {self.a.max_items} item(s), the --max-items limit")
+        if self.a.item and self.state.get("results"):
+            return self.instruct_done(f"done: {self.a.item} was the item asked for")
+        if self.a.push:
+            self.pull()
+        if is_dirty():
+            raise DispatchError("the working tree has uncommitted or untracked files; the dispatcher's "
+                                "session must not change files itself")
+        item = self.next_item()
+        if item is None:
+            return self.instruct_done("nothing ready: items are waiting on dependencies, on you, or on refinement")
+        self.state.update(item=item["id"], title=item["title"], sent_back=0, last=None)
+        self.found = []
+        first = self.prepare(item)
+        if isinstance(first, str):
+            return self.end_item(first)
+        self.state["first"] = first
+        self.ask_implementer(item)
+
+    def implemented(self):
+        self.expect("implemented")
+        item = self.item()
+        late = self.over_time()
+        if late:
+            commit_all(f"{item['id']}: changes the implementer left uncommitted")
+            return self.end_item(self.leave(item["id"], "blocked", late))
+        result = self.after_implementer(item["id"])
+        if result:
+            return self.end_item(result)
+        round_no = self.state["first"] + self.state["sent_back"]
+        try:
+            self.checks = read_backlog().get("checks", [])
+        except BacklogError as e:
+            return self.end_item(self.leave(item["id"], "blocked", f"Could not read the backlog: {e}"))
+        outcome, payload = self.gate()
+        if outcome == "error":
+            return self.end_item(self.leave(item["id"], "blocked", payload))
+        if outcome == "failed":
+            self.say(f"{item['id']}: the guard or the checks failed; back to the implementer")
+            return self.settled(item, round_no, "CHANGES", payload, None)
+        self.state.update(phase="reviewed", head=out("rev-parse", "HEAD"),
+                          phase_started=datetime.datetime.now().isoformat())
+        self.say(f"{item['id']}: the guard and the checks passed; review round {round_no}")
+        last = tuple(self.state["last"]) if self.state.get("last") else None
+        answer = os.path.join(os.path.dirname(self.path), "review.md")
+        self.instruct(self.a.reviewer, self.review_prompt(item, round_no, last, payload),
+                      f"write the reviewer's final answer, unchanged, to {answer}, then run "
+                      f"`python3 tools/workflow/dispatch.py session reviewed {answer}`")
+
+    def reviewed(self, path):
+        self.expect("reviewed")
+        item = self.item()
+        try:
+            if path == "-":
+                answer = sys.stdin.read()
+            else:
+                with open(path, encoding="utf-8") as f:
+                    answer = f.read()
+        except OSError as e:
+            raise DispatchError(f"could not read the review: {e}")
+        if not answer.strip():
+            raise DispatchError("the review is empty: pass the reviewer's final answer, unchanged")
+        round_no = self.state["first"] + self.state["sent_back"]
+        os.makedirs(self.logdir, exist_ok=True)
+        with open(os.path.join(self.logdir, f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{item['id']}-reviewer-"
+                               f"{round_no}.log"), "w", encoding="utf-8") as f:
+            f.write(answer)
+        late = self.over_time()
+        verdict, text, sha = self.judge(answer, self.state["head"], late or "")
+        if late and verdict is not None:
+            verdict, text, sha = None, late, None
+        self.settled(item, round_no, verdict, text, sha)
+
+    def settled(self, item, round_no, verdict, text, sha):
+        result, self.state["sent_back"] = self.settle(item, round_no, verdict, text, sha, self.state["sent_back"])
+        if result != "fix":
+            return self.end_item(result)
+        if sha:
+            self.state["last"] = [round_no, sha, text]
+        self.ask_implementer(item)
+
+    def status(self):
+        st = self.state
+        self.say(f"item: {st.get('item') or 'none'}; waiting for: `session {st.get('phase') or 'next'}`; "
+                 f"done this run: {', '.join(f'{i} {r}' for i, r in st.get('results', [])) or 'nothing yet'}")
+
+
+def session_main(argv):
+    p = argparse.ArgumentParser(prog="dispatch.py session", description=SESSION_HELP,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="step", required=True)
+    start = sub.add_parser("start")
+    start.add_argument("--base", default="main")
+    start.add_argument("--item")
+    start.add_argument("--max-items", type=int, default=1)
+    start.add_argument("--max-rounds", type=int, default=1)
+    start.add_argument("--timeout", type=int, default=60, help="minutes per agent run")
+    start.add_argument("--implementer", default="dev-workflow:implementer")
+    start.add_argument("--reviewer", default="dev-workflow:reviewer")
+    start.add_argument("--push", action="store_true")
+    start.add_argument("--remote", default="origin")
+    start.add_argument("--restart", action="store_true", help="drop an unfinished run's state")
+    sub.add_parser("implemented")
+    reviewed = sub.add_parser("reviewed")
+    reviewed.add_argument("file")
+    sub.add_parser("next")
+    sub.add_parser("status")
+    args = p.parse_args(argv)
+    try:
+        os.chdir(out("rev-parse", "--show-toplevel"))
+        if args.step == "start":
+            try:
+                old = SessionDispatcher.load()
+            except DispatchError:
+                old = None
+            if old and old.get("item") and not args.restart:
+                raise DispatchError(f"a run is in progress on {old['item']}, waiting for "
+                                    f"`session {old.get('phase')}`. Continue it, or start again with --restart.")
+            if is_dirty():
+                print("error: the working tree has uncommitted or untracked files. Commit or remove them "
+                      "before starting.", file=sys.stderr)
+                return 2
+            if out("rev-parse", "--abbrev-ref", "HEAD") != args.base:
+                git("checkout", "-q", args.base)
+            options = {k: v for k, v in vars(args).items() if k not in ("step", "restart")}
+            options.update(dry_run=False, implementer_turns=0, reviewer_turns=0, claude="claude",
+                           claude_args="")
+            d = SessionDispatcher({"options": options, "item": None, "phase": None, "results": []})
+            d.next()
+        else:
+            d = SessionDispatcher(SessionDispatcher.load())
+            if args.step == "next":
+                d.next()
+            elif args.step == "implemented":
+                d.implemented()
+            elif args.step == "reviewed":
+                d.reviewed(args.file)
+            else:
+                d.status()
+    except DispatchError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "session":
+        return session_main(sys.argv[2:])
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--base", default="main")
     p.add_argument("--item", help="work on this item instead of the next ready one")

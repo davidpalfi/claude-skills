@@ -14,7 +14,7 @@ The user decides WHAT to build and how it will be checked. Agents build it, most
 | Planner | The user with their main Claude session (planning-coding-projects skill) | Needs, requirements, backlog content, refinement | Everything; the brief and requirements only with the user's approval |
 | Implementer | `implementer` agent | Builds one ready item | Code, tests, `docs/spec.md`, `README.md`, `CLAUDE.md`, `tasks/progress.md`, `tasks/lessons.md`; in the backlog only its item's status and notes, plus new `draft` items |
 | Reviewer | `reviewer` agent | Checks one item and gives a verdict | Nothing |
-| Dispatcher | `tools/workflow/dispatch.py` | Picks items, runs the agents, the guard and the checks, merges | Statuses, `tasks/reviews/` |
+| Dispatcher | `tools/workflow/dispatch.py`, run from a terminal or by a session with the dispatching-the-backlog skill | Picks items, runs the agents, the guard and the checks, merges | Statuses, `tasks/reviews/` |
 
 ## The traceability chain
 
