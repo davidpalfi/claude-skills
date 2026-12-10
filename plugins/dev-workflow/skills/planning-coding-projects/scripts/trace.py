@@ -3,7 +3,11 @@
 
 Reads requirement ids from docs/requirements.md (headings like
 "## REQ-012: ..."), finds tests whose code mentions a requirement id
-(REQ-012, REQ012 or REQ_012), and reads tasks/backlog.json.
+(REQ-012, REQ012 or REQ_012, in capitals), and reads tasks/backlog.json.
+
+A requirement counts as tested when its id appears in a test file. That
+shows a test exists, not that it passes or covers every acceptance
+criterion: the reviewer checks those.
 
 Reports:
   - requirements with no tests
@@ -24,7 +28,9 @@ import re
 import sys
 
 REQ_HEADING = re.compile(r"^#{1,6}\s*REQ[-_]?(\d+)\b(.*)$", re.MULTILINE)
-REQ_ANY = re.compile(r"REQ[-_]?(\d+)", re.IGNORECASE)
+# Capitals only, and not the end of a longer word: "req2 = make_request()" is
+# not a requirement id, and neither is "FREQ1".
+REQ_ANY = re.compile(r"(?<![A-Za-z0-9])REQ[-_]?(\d+)")
 TEST_FILE = re.compile(r"(^test_.*|.*_test\.\w+$|.*\.(test|spec)\.\w+$|.*Tests?\.\w+$)")
 CODE_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", ".java",
             ".kt", ".cs", ".rb", ".php", ".swift", ".c", ".cc", ".cpp", ".h", ".dart", ".ex", ".exs"}

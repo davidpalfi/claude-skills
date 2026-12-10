@@ -10,7 +10,7 @@
     {
       "name": "dev-workflow",
       "source": "./plugins/dev-workflow",
-      "description": "Workflow for running coding projects: GitHub repo setup, user needs to requirements to tests, a prioritized JSON backlog, and a short progress handoff file."
+      "description": "Spec-driven workflow for coding projects: a planning skill for working out needs, requirements and the backlog with you; implementer and reviewer agents that build backlog items unattended; a dispatcher, a guard and refinement tools."
     }
   ]
 }

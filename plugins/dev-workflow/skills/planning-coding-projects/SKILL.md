@@ -1,0 +1,105 @@
+---
+name: planning-coding-projects
+description: Plans a spec-driven coding project with the user - sets up the GitHub repo and project files, turns user needs into requirements with acceptance criteria, writes the backlog that implementer and reviewer agents work from, runs backlog refinement, and starts the agents. Use when starting a new coding project, app or tool, adopting an existing repo, changing requirements, refining or re-planning the backlog, or running the dispatcher.
+---
+
+# Planning coding projects
+
+You work with the user, who decides what to build and how it will be checked. The implementer and reviewer agents then build it unattended, from what you write here. A vague item is where an agent guesses and builds the wrong thing, so this planning is where the user's time pays off most.
+
+**First load the working-from-specs skill**: it defines the file formats, statuses, Definition of Ready and Definition of Done used below.
+
+Pick the part that fits:
+- **New project** → Part 1, then Part 3
+- **Existing repo without these files** → Part 1, deriving the brief from the code and the user's answers
+- **Project on version 1 of this skill** (statuses `todo`) → Upgrading from version 1
+- **Refinement, or the direction changed** → Part 2
+- **Running the agents** → Part 3
+
+## Part 1: Setting up
+
+1. **Clarify needs.** Ask a few focused questions: who the users are, what they need, what's in and out of scope for a first version, what "done" looks like, any milestones, and stack or hosting preferences. If the approach is unclear, suggest a quick throwaway prototype first.
+2. **Create the GitHub repo.**
+   - Check `gh auth status`. If not signed in, ask the user to run `gh auth login` themselves. Never handle their credentials.
+   - Propose a short, lowercase, hyphenated name. **Confirm the name, owner and visibility with the user before creating it.** The default is private.
+   - `git init -b main`, then `gh repo create <name> --private --source=. --remote=origin`.
+   - Add a `.gitignore` for the stack. Secrets go in `.env` (ignored), with a `.env.example` listing variable names only. Add a license only if asked.
+3. **Write `docs/brief.md`** from [templates/brief.md](templates/brief.md), with the needs as `UN-1`, `UN-2`, …. For an existing project, don't invent intent.
+4. **Write `docs/requirements.md`** from the needs. Then **get the user to review the brief and requirements before anything else.** This is where their judgment matters most.
+5. **Write `docs/spec.md`** from [templates/spec.md](templates/spec.md): architecture, data model, interfaces, constraints, testing approach.
+6. **Install the workflow tools:** `mkdir -p tools/workflow && cp "${CLAUDE_SKILL_DIR}"/scripts/*.py tools/workflow/`. To update them later, copy again.
+7. **Write `tasks/backlog.json`.** Add the `checks` commands. Write the items as `draft`, covering every requirement. Then go through them with the user against the Definition of Ready and set the ones that pass to `ready`. Run `python3 tools/workflow/next_task.py --check` and `python3 tools/workflow/trace.py`.
+8. **Create the remaining files:** `tasks/progress.md`, `tasks/lessons.md`, `README.md`, `CLAUDE.md` from [templates/CLAUDE.md](templates/CLAUDE.md), and `.claude/settings.json` (below).
+9. **Commit and push:** `git add -A`, `git commit -m "Project setup: needs, requirements, backlog, agent rules"`, and after the user confirms, `git push -u origin main`. Tell the user the repo URL and the first ready items.
+
+### .claude/settings.json
+
+It makes the plugin available in every clone of the project and lets agents run their commands without a person approving each one. List the project's install, test, lint and build commands, the git commands agents use, and the workflow tools; keep anything risky out:
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "david-skills": { "source": { "source": "github", "repo": "davidpalfi/claude-skills" } }
+  },
+  "enabledPlugins": { "dev-workflow@david-skills": true },
+  "permissions": {
+    "allow": [
+      "Bash(npm test *)", "Bash(npm run lint *)",
+      "Bash(git status *)", "Bash(git diff *)", "Bash(git log *)", "Bash(git add *)", "Bash(git commit *)",
+      "Bash(python3 tools/workflow/*)"
+    ]
+  }
+}
+```
+
+## Part 2: Refinement
+
+Refinement is where the backlog and documents grow with the project. Agents only propose (in notes and `draft` items); here the user decides.
+
+**When:** as soon as one of these happens, and otherwise weekly or every ~10 finished items:
+- fewer than ~3–5 items are `ready`;
+- an item went to `needs_input` or `blocked`;
+- the reviewer sent an item back twice, or an item took more than one session (it's sliced badly);
+- a milestone finished;
+- the user's needs changed.
+
+**How:**
+1. Run `python3 tools/workflow/agenda.py` and go through it with the user, one topic at a time.
+2. **Waiting items:** add the user's answer to the notes, then set the item back to `ready`, or rewrite or split it. Its work so far stays on branch `item/T-nnn`, and its reviews are in `tasks/reviews/T-nnn.md` on that branch.
+3. **Badly sliced items:** split them into smaller items; set the old one to `draft` with a note pointing to the new ones.
+4. **Drafts:** check each against the Definition of Ready with the user; set the ones that pass to `ready`.
+5. **New or changed needs:** update the brief, then the requirements (with the user's approval), then derive items. Mark dropped requirements `(withdrawn)`.
+6. **Gaps from trace.py:** a requirement with no item gets one; tests pointing at unknown requirements get fixed.
+7. **Priorities:** re-order so the ready queue holds what matters most next.
+8. **Lessons:** move lessons that keep coming up into `CLAUDE.md`; drop ones that no longer apply. If a lesson would apply to every project, suggest a change to the dev-workflow plugin itself.
+9. **Milestone finished:** the user checks the result themselves (the human acceptance check that verify steps leave out). Record what they find as new items or requirement changes.
+10. **Commit** on main: `Refinement: <what changed>`.
+
+Avoid editing items that are `in_progress` or `in_review` while the dispatcher runs; wait until it stops.
+
+## Part 3: Running the agents
+
+**With the dispatcher** (unattended):
+1. Use a separate clone that nobody edits while it runs. The Claude Code it calls needs the dev-workflow plugin; `.claude/settings.json` enables it for anyone who trusts the project.
+2. Start with `python3 tools/workflow/dispatch.py --dry-run` to see the next item, then `python3 tools/workflow/dispatch.py` for one item, or `--max-items 5`. `--push` pulls main before each item and pushes after each change, so the user sees results on GitHub.
+3. Agent runs accept file edits; commands need the allow rules in `.claude/settings.json`. Wider permissions (`--claude-args "--permission-mode bypassPermissions"`) belong only in an isolated container or VM.
+4. If Claude Code can't find the agents, check their names under `/agents` and pass them with `--implementer` and `--reviewer`.
+5. Logs are in `.git/dev-workflow/logs/`. Each run costs a full agent session, so start with a few items and look at the results before running more.
+
+**Without the dispatcher** (one item, with the user watching): ask for the `implementer` agent on the item, then the `reviewer` agent on it. On APPROVE, set the item to `done` with `set_status.py` and merge its branch; on CHANGES, give the findings to the implementer.
+
+After a run, the agenda (Part 2) shows what's waiting on the user.
+
+## Upgrading from version 1
+
+1. Copy the tools (Part 1 step 6); `next_task.py` is replaced, the others are new.
+2. In `tasks/backlog.json`: `todo` becomes `ready` if the item meets the Definition of Ready, otherwise `draft`. Turn `manual:` verify steps into `check:` steps an agent can do, or move them to a milestone check. Add `checks`.
+3. Replace the session routine in `CLAUDE.md` with the one in the template, including the Definition of Done. Add `.claude/settings.json`.
+4. Run `next_task.py --check` and `trace.py`, then commit: `Upgrade to dev-workflow 2`.
+
+## Avoid
+
+- Implementing before the user has reviewed the needs and requirements.
+- Setting an item to `ready` that fails the Definition of Ready to keep agents busy.
+- Changing requirements or scope without the user.
+- Creating a repo or pushing for the first time without the user's confirmation.

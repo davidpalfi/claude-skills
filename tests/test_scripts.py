@@ -1,0 +1,538 @@
+"""Tests for the dev-workflow helper scripts.
+
+Run from the repository root:  python3 -m unittest discover tests
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS = os.path.join(ROOT, "plugins", "dev-workflow", "skills", "planning-coding-projects", "scripts")
+sys.path.insert(0, SCRIPTS)
+
+from dispatch import merge_backlogs  # noqa: E402
+
+
+def item(iid, status="ready", priority=1, depends_on=None, requirements=None, **extra):
+    data = {"id": iid, "title": f"Item {iid}", "requirements": requirements or ["REQ-001"],
+            "priority": priority, "depends_on": depends_on or [], "status": status,
+            "verify": ["python3 -m unittest"], "notes": ""}
+    data.update(extra)
+    return data
+
+
+class Project:
+    """A throwaway git project with the scripts copied to tools/workflow/."""
+
+    def __init__(self, items, checks=None):
+        self.dir = tempfile.mkdtemp(prefix="dw-test-")
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "test@example.com")
+        self.git("config", "user.name", "Test")
+        shutil.copytree(SCRIPTS, self.path("tools/workflow"), ignore=shutil.ignore_patterns("__pycache__"))
+        self.write("docs/brief.md", "# Brief\n- UN-1: people can log in\n")
+        self.write("docs/requirements.md", "## REQ-001: Login\nServes: UN-1\n- works\n\n## REQ-002: Logout\n- works\n")
+        self.write("README.md", "# Test project\n")
+        self.write("src/__init__.py", "")
+        self.write("tests/test_existing.py", "def test_REQ001_existing():\n    assert True\n")
+        backlog = {"items": items}
+        if checks is not None:
+            backlog["checks"] = checks
+        self.write_backlog(backlog)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "setup")
+
+    def path(self, rel):
+        return os.path.join(self.dir, rel)
+
+    def write(self, rel, text):
+        os.makedirs(os.path.dirname(self.path(rel)), exist_ok=True)
+        with open(self.path(rel), "w") as f:
+            f.write(text)
+
+    def read(self, rel):
+        with open(self.path(rel)) as f:
+            return f.read()
+
+    def write_backlog(self, data):
+        self.write("tasks/backlog.json", json.dumps(data, indent=2) + "\n")
+
+    def backlog(self, ref=None):
+        if ref:
+            return json.loads(self.git("show", f"{ref}:tasks/backlog.json").stdout)
+        return json.loads(self.read("tasks/backlog.json"))
+
+    def status(self, iid, ref=None):
+        return next(i for i in self.backlog(ref)["items"] if i["id"] == iid)
+
+    def git(self, *args, check=True):
+        return subprocess.run(["git", *args], cwd=self.dir, capture_output=True, text=True, check=check)
+
+    def run(self, script, *args, env=None):
+        return subprocess.run([sys.executable, os.path.join("tools/workflow", script), *args], cwd=self.dir,
+                              capture_output=True, text=True, env=env)
+
+    def commit(self, message="change"):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
+    def cleanup(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+class ProjectTest(unittest.TestCase):
+    def project(self, items, checks=None):
+        p = Project(items, checks)
+        self.addCleanup(p.cleanup)
+        return p
+
+
+class NextTaskTest(ProjectTest):
+    def test_picks_highest_priority_ready_item_with_done_dependencies(self):
+        p = self.project([
+            item("T-001", "draft", priority=1),
+            item("T-002", "ready", priority=1, depends_on=["T-004"]),
+            item("T-003", "ready", priority=2),
+            item("T-004", "in_review", priority=1),
+        ])
+        r = p.run("next_task.py")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["id"], "T-003")
+
+    def test_reports_dependency_cycle(self):
+        p = self.project([item("T-001", depends_on=["T-002"]), item("T-002", depends_on=["T-001"])])
+        r = p.run("next_task.py", "--check")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("dependency cycle: T-001 -> T-002 -> T-001", r.stderr)
+
+    def test_rejects_old_todo_status(self):
+        p = self.project([item("T-001", "todo")])
+        r = p.run("next_task.py", "--check")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("status 'todo'", r.stderr)
+
+    def test_nothing_ready(self):
+        p = self.project([item("T-001", "needs_input")])
+        self.assertEqual(p.run("next_task.py").returncode, 3)
+
+
+class TraceTest(ProjectTest):
+    def test_request_variables_are_not_requirement_ids(self):
+        p = self.project([item("T-001", requirements=["REQ-001"]), item("T-002", requirements=["REQ-002"])])
+        p.write("tests/test_api.py", textwrap.dedent("""\
+            def test_REQ001_login():
+                req2 = make_request()
+                req_15 = None
+                FREQ3 = 1
+        """))
+        r = p.run("trace.py")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("1 with tests", r.stdout)
+        self.assertIn("REQ-002", r.stdout.split("Requirements with no tests:")[1])
+        self.assertNotIn("REQ-015", r.stdout)
+        self.assertNotIn("REQ-003", r.stdout)
+
+
+class SetStatusTest(ProjectTest):
+    def test_changes_status_and_appends_note_only(self):
+        p = self.project([item("T-001", notes="first")])
+        r = p.run("set_status.py", "T-001", "needs_input", "--note", "Which colour?")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = p.status("T-001")
+        self.assertEqual(got["status"], "needs_input")
+        self.assertEqual(got["notes"], "first\nWhich colour?")
+        self.assertEqual(got["verify"], ["python3 -m unittest"])
+
+    def test_unknown_item_or_status(self):
+        p = self.project([item("T-001")])
+        self.assertEqual(p.run("set_status.py", "T-009", "done").returncode, 1)
+        self.assertEqual(p.run("set_status.py", "T-001", "finished").returncode, 2)
+
+
+class GuardTest(ProjectTest):
+    def setUp(self):
+        self.p = self.project([item("T-001"), item("T-002")], checks=["python3 -m unittest"])
+        self.p.git("checkout", "-q", "-b", "item/T-001")
+
+    def guard(self, *args):
+        return self.p.run("backlog_guard.py", "--base", "main", *args)
+
+    def set_field(self, iid, key, value):
+        data = self.p.backlog()
+        next(i for i in data["items"] if i["id"] == iid)[key] = value
+        self.p.write_backlog(data)
+
+    def test_normal_work_passes(self):
+        self.set_field("T-001", "status", "in_review")
+        self.set_field("T-001", "notes", "done, see tests")
+        self.p.write("src/login.py", "x = 1\n")
+        self.p.write("tests/test_login.py", "def test_REQ001():\n    assert True\n")
+        r = self.guard()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("OK", r.stdout)
+
+    def test_protected_files(self):
+        self.p.write("docs/requirements.md", "## REQ-001: changed\n")
+        self.p.write(".claude/settings.json", "{}")
+        r = self.guard()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("docs/requirements.md: protected", r.stdout)
+        self.assertIn(".claude/settings.json: protected", r.stdout)
+
+    def test_backlog_content_and_status_rules(self):
+        self.set_field("T-001", "title", "Something easier")
+        self.set_field("T-002", "status", "done")
+        data = self.p.backlog()
+        data["checks"] = []
+        data["items"].append(item("T-003", "ready"))
+        data["items"].append(item("T-004", "draft"))
+        self.p.write_backlog(data)
+        r = self.guard()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("T-001: title changed", r.stdout)
+        self.assertIn("T-002: status set to done", r.stdout)
+        self.assertIn('"checks" changed', r.stdout)
+        self.assertIn("T-003: new item with status ready", r.stdout)
+        self.assertNotIn("T-004", r.stdout)
+
+    def test_allow_done(self):
+        self.set_field("T-001", "status", "done")
+        self.assertEqual(self.guard("--allow-done").returncode, 0)
+
+    def test_removed_item(self):
+        data = self.p.backlog()
+        data["items"] = data["items"][:1]
+        self.p.write_backlog(data)
+        r = self.guard()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("T-002: removed", r.stdout)
+
+    def test_test_changes_are_warnings(self):
+        self.p.write("tests/test_existing.py", "import pytest\n\n@pytest.mark.skip\ndef test_REQ001_existing():\n    assert True\n")
+        self.p.write("tests/test_new.py", "import unittest\n\n@unittest.skip('later')\ndef test_x():\n    pass\n")
+        self.p.commit()
+        r = self.guard()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("existing test file changed: tests/test_existing.py", r.stdout)
+        self.assertIn("test skipped or disabled in tests/test_existing.py: @pytest.mark.skip", r.stdout)
+        self.assertIn("test skipped or disabled in tests/test_new.py", r.stdout)
+
+        os.remove(self.p.path("tests/test_existing.py"))
+        r = self.guard()
+        self.assertIn("test file deleted: tests/test_existing.py", r.stdout)
+
+
+class MergeBacklogsTest(unittest.TestCase):
+    def test_merges_item_by_item(self):
+        base = {"items": [item("T-001"), item("T-002")], "checks": ["a"]}
+        main = json.loads(json.dumps(base))
+        branch = json.loads(json.dumps(base))
+        main["items"][1]["title"] = "Renamed on main"
+        main["items"][0]["notes"] = "user answer"
+        main["checks"] = ["a", "b"]
+        branch["items"][0]["status"] = "done"
+        branch["items"][0]["notes"] = "agent note"
+        branch["items"][1]["title"] = "Renamed on branch"
+        branch["items"].append(item("T-003", "draft"))
+
+        merged = merge_backlogs(base, main, branch, item_id="T-001")
+        by_id = {i["id"]: i for i in merged["items"]}
+        self.assertEqual(by_id["T-001"]["status"], "done")
+        self.assertEqual(by_id["T-001"]["notes"], "user answer\nagent note")
+        self.assertEqual(by_id["T-002"]["title"], "Renamed on main")
+        self.assertEqual(by_id["T-003"]["status"], "draft")
+        self.assertEqual(merged["checks"], ["a", "b"])
+        self.assertEqual(list(merged), ["items", "checks"])
+
+    def test_status_conflict_goes_to_preferred_side_for_other_items(self):
+        base = {"items": [item("T-001")]}
+        main = {"items": [item("T-001", "needs_input")]}
+        branch = {"items": [item("T-001", "in_progress")]}
+        self.assertEqual(merge_backlogs(base, main, branch)["items"][0]["status"], "needs_input")
+
+    def test_item_removed_on_preferred_side_stays_removed(self):
+        base = {"items": [item("T-001"), item("T-002")]}
+        main = {"items": [item("T-001")]}
+        branch = {"items": [item("T-001"), item("T-002")]}
+        self.assertEqual([i["id"] for i in merge_backlogs(base, main, branch)["items"]], ["T-001"])
+
+
+class MergeRefTest(ProjectTest):
+    """merge_ref resolves real git conflicts in the backlog and progress file."""
+
+    def merge(self, p, ref, **kwargs):
+        from dispatch import merge_ref
+        cwd = os.getcwd()
+        os.chdir(p.dir)
+        try:
+            return merge_ref(ref, "merge", **kwargs)
+        finally:
+            os.chdir(cwd)
+
+    def test_backlog_and_progress_conflicts_are_resolved(self):
+        p = self.project([item("T-001"), item("T-002")])
+        p.write("tasks/progress.md", "# Progress\nstart\n")
+        p.commit("progress")
+        p.git("checkout", "-q", "-b", "item/T-001")
+        data = p.backlog()
+        data["items"][0].update(status="in_review", notes="agent: done")
+        p.write_backlog(data)
+        p.write("tasks/progress.md", "# Progress\nbranch\n")
+        p.commit("branch work")
+        p.git("checkout", "-q", "main")
+        data = p.backlog()
+        data["items"][0].update(status="ready", notes="user: use blue")
+        data["items"][1]["title"] = "Refined title"
+        p.write_backlog(data)
+        p.write("tasks/progress.md", "# Progress\nmain\n")
+        p.commit("refinement")
+
+        self.assertNotEqual(p.git("merge-tree", "--write-tree", "main", "item/T-001", check=False).returncode, 0,
+                            "the fixture should produce a real conflict")
+        self.assertIsNone(self.merge(p, "item/T-001", item_id="T-001", preferred="ours"))
+        merged = p.backlog()
+        self.assertEqual(merged["items"][0]["status"], "in_review")
+        self.assertEqual(merged["items"][0]["notes"], "user: use blue\nagent: done")
+        self.assertEqual(merged["items"][1]["title"], "Refined title")
+        self.assertEqual(p.read("tasks/progress.md"), "# Progress\nmain\n")
+        self.assertEqual(p.git("status", "--porcelain").stdout, "")
+
+    def test_other_conflicts_abort_the_merge(self):
+        p = self.project([item("T-001")])
+        p.git("checkout", "-q", "-b", "item/T-001")
+        p.write("src/app.py", "a = 1\n")
+        p.commit()
+        p.git("checkout", "-q", "main")
+        p.write("src/app.py", "a = 2\n")
+        p.commit()
+        self.assertEqual(self.merge(p, "item/T-001"), ["src/app.py"])
+        self.assertEqual(p.git("status", "--porcelain").stdout, "")
+        self.assertEqual(p.read("src/app.py"), "a = 2\n")
+
+
+STUB = textwrap.dedent('''\
+    #!/usr/bin/env python3
+    """Stands in for Claude Code: plays the implementer ("impl") or the reviewer ("rev")."""
+    import json, os, pathlib, re, subprocess, sys
+    args = sys.argv[1:]
+    prompt, agent = args[args.index("-p") + 1], args[args.index("--agent") + 1]
+    scenario = os.environ["STUB_SCENARIO"]
+    state = pathlib.Path(os.environ["STUB_STATE"])
+    calls = json.loads(state.read_text()) if state.exists() else []
+    calls.append({"agent": agent, "prompt": prompt})
+    state.write_text(json.dumps(calls))
+    iid = re.search(r"item (T-[0-9]+)", prompt).group(1)
+    n = sum(1 for c in calls if c["agent"] == agent)
+
+    def sh(*cmd):
+        subprocess.run(cmd, check=True, capture_output=True)
+
+    def status(value, note=None):
+        sh(sys.executable, "tools/workflow/set_status.py", iid, value, *(["--note", note] if note else []))
+
+    if agent == "impl":
+        if scenario == "needs_input":
+            status("needs_input", "Question: which colour?")
+            sh("git", "commit", "-qam", iid + ": question")
+            sys.exit(0)
+        if scenario == "crash":
+            print("could not start", file=sys.stderr)
+            sys.exit(1)
+        if scenario == "guard":
+            pathlib.Path("docs/requirements.md").write_text("## REQ-001: easier\\n")
+        tag = iid.replace("-", "")
+        pathlib.Path(f"src/{tag}_{n}.py").write_text("x = 1\\n")
+        pathlib.Path(f"tests/test_{tag}_{n}.py").write_text("def test_REQ001():\\n    assert True\\n")
+        status("in_review")
+        if scenario != "leave_uncommitted":
+            sh("git", "add", "-A")
+            sh("git", "commit", "-qm", f"{iid}: work {n}")
+        print("Implemented.")
+    else:
+        if scenario == "changes_then_approve" and n == 1:
+            print("1. REQ-001 criterion 2 has no test.\\nVERDICT: CHANGES")
+        elif scenario == "always_changes":
+            print("1. Still wrong.\\nVERDICT: CHANGES")
+        elif scenario == "reviewer_edits":
+            pathlib.Path("README.md").write_text("fixed it myself\\n")
+            print("VERDICT: APPROVE")
+        elif scenario == "no_verdict":
+            print("Looks fine, I think.")
+        else:
+            print("Every criterion has a test.\\n\\n**VERDICT: APPROVE**")
+''')
+
+
+class DispatchTest(ProjectTest):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="dw-stub-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.stub = os.path.join(self.tmp, "claude")
+        with open(self.stub, "w") as f:
+            f.write(STUB)
+        os.chmod(self.stub, 0o755)
+        self.state = os.path.join(self.tmp, "calls.json")
+
+    def dispatch(self, p, scenario, *args):
+        env = dict(os.environ, STUB_SCENARIO=scenario, STUB_STATE=self.state)
+        return p.run("dispatch.py", "--claude", self.stub, "--implementer", "impl", "--reviewer", "rev",
+                     *args, env=env)
+
+    def calls(self, agent=None):
+        if not os.path.exists(self.state):
+            return []
+        with open(self.state) as f:
+            calls = json.load(f)
+        return [c for c in calls if agent is None or c["agent"] == agent]
+
+    def branches(self, p):
+        return p.git("branch", "--format=%(refname:short)").stdout.split()
+
+    def test_approved_item_is_merged(self):
+        p = self.project([item("T-001"), item("T-002", priority=2)], checks=["python3 -m compileall -q src tests"])
+        r = self.dispatch(p, "approve")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(p.git("branch", "--show-current").stdout.strip(), "main")
+        self.assertEqual(p.status("T-001")["status"], "done")
+        self.assertEqual(p.status("T-002")["status"], "ready")
+        self.assertTrue(os.path.exists(p.path("src/T001_1.py")))
+        self.assertIn("## Round 1: approved", p.read("tasks/reviews/T-001.md"))
+        self.assertEqual(self.branches(p), ["main"])
+        self.assertEqual(p.git("log", "-1", "--format=%s").stdout.strip(), "T-001: Item T-001 (merge item/T-001)")
+
+    def test_changes_requested_then_approved(self):
+        p = self.project([item("T-001")])
+        r = self.dispatch(p, "changes_then_approve")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(p.status("T-001")["status"], "done")
+        reviews = p.read("tasks/reviews/T-001.md")
+        self.assertIn("## Round 1: changes requested", reviews)
+        self.assertIn("## Round 2: approved", reviews)
+        impl = self.calls("impl")
+        self.assertEqual(len(impl), 2)
+        self.assertIn('Read "Round 1" in tasks/reviews/T-001.md', impl[1]["prompt"])
+
+    def test_question_goes_to_user_and_branch_is_reused(self):
+        p = self.project([item("T-001")])
+        r = self.dispatch(p, "needs_input")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        got = p.status("T-001")
+        self.assertEqual(got["status"], "needs_input")
+        self.assertIn("which colour?", got["notes"])
+        self.assertIn("item/T-001", self.branches(p))
+        self.assertEqual(self.calls("rev"), [])
+
+        # The user answers during refinement and makes the item ready again.
+        data = p.backlog()
+        data["items"][0].update(status="ready", notes=got["notes"] + "\nAnswer: blue.")
+        p.write_backlog(data)
+        p.commit("refinement: answer T-001")
+
+        r = self.dispatch(p, "approve")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("reusing branch item/T-001", r.stdout)
+        got = p.status("T-001")
+        self.assertEqual(got["status"], "done")
+        self.assertIn("Answer: blue.", got["notes"])
+
+    def test_guard_failures_skip_the_reviewer_and_end_with_the_user(self):
+        p = self.project([item("T-001")])
+        r = self.dispatch(p, "guard", "--max-rounds", "1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.calls("rev"), [])
+        self.assertEqual(len(self.calls("impl")), 2)
+        self.assertEqual(p.status("T-001")["status"], "needs_input")
+        reviews = p.git("show", "item/T-001:tasks/reviews/T-001.md").stdout
+        self.assertIn("docs/requirements.md: protected", reviews)
+        self.assertNotIn("easier", p.read("docs/requirements.md"))
+
+    def test_failing_check_counts_as_changes(self):
+        p = self.project([item("T-001")], checks=["python3 -c 'import sys; print(\"lint failed\"); sys.exit(1)'"])
+        r = self.dispatch(p, "approve", "--max-rounds", "0")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.calls("rev"), [])
+        self.assertEqual(p.status("T-001")["status"], "needs_input")
+        self.assertIn("lint failed", p.git("show", "item/T-001:tasks/reviews/T-001.md").stdout)
+
+    def test_review_rounds_are_capped(self):
+        p = self.project([item("T-001")])
+        r = self.dispatch(p, "always_changes", "--max-rounds", "2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.calls("rev")), 3)
+        got = p.status("T-001")
+        self.assertEqual(got["status"], "needs_input")
+        self.assertIn("asked for changes 3 times", got["notes"])
+
+    def test_implementer_crash_stops_the_loop(self):
+        p = self.project([item("T-001"), item("T-002")])
+        r = self.dispatch(p, "crash", "--max-items", "5")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(p.status("T-001")["status"], "blocked")
+        self.assertIn("stopped without setting in_review", p.status("T-001")["notes"])
+        self.assertEqual(p.status("T-002")["status"], "ready")
+
+    def test_reviewer_must_not_change_files(self):
+        p = self.project([item("T-001")])
+        r = self.dispatch(p, "reviewer_edits")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(p.status("T-001")["status"], "blocked")
+        self.assertIn("reviewer changed files", p.status("T-001")["notes"])
+        self.assertEqual(p.git("show", "item/T-001:README.md").stdout, "# Test project\n")
+
+    def test_missing_verdict_blocks(self):
+        p = self.project([item("T-001")])
+        self.dispatch(p, "no_verdict")
+        self.assertEqual(p.status("T-001")["status"], "blocked")
+        self.assertIn("no verdict", p.status("T-001")["notes"])
+
+    def test_uncommitted_work_is_committed(self):
+        p = self.project([item("T-001")])
+        r = self.dispatch(p, "leave_uncommitted")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(p.status("T-001")["status"], "done")
+        self.assertTrue(os.path.exists(p.path("src/T001_1.py")))
+
+    def test_several_items_in_dependency_order(self):
+        p = self.project([item("T-001", priority=2), item("T-002", priority=1, depends_on=["T-001"])])
+        r = self.dispatch(p, "approve", "--max-items", "5")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([c["prompt"].split(":")[0] for c in self.calls("impl")],
+                         ["Implement backlog item T-001", "Implement backlog item T-002"])
+        self.assertEqual({i["status"] for i in p.backlog()["items"]}, {"done"})
+        self.assertIn("nothing ready", r.stdout)
+
+    def test_dry_run_changes_nothing(self):
+        p = self.project([item("T-001")])
+        before = p.git("rev-parse", "HEAD").stdout
+        r = self.dispatch(p, "approve", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("next item: T-001", r.stdout)
+        self.assertEqual(p.git("rev-parse", "HEAD").stdout, before)
+        self.assertEqual(self.calls(), [])
+
+    def test_refuses_dirty_tree(self):
+        p = self.project([item("T-001")])
+        p.write("scratch.txt", "x")
+        self.assertEqual(self.dispatch(p, "approve").returncode, 2)
+
+
+class AgendaTest(ProjectTest):
+    def test_lists_what_needs_the_user(self):
+        p = self.project([item("T-001", "needs_input", notes="Which colour?"), item("T-002", "draft"),
+                          item("T-003", "ready")])
+        r = p.run("agenda.py")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("T-001 (needs_input)", r.stdout)
+        self.assertIn("Which colour?", r.stdout)
+        self.assertIn("Running low", r.stdout)
+        self.assertIn("Drafts to refine", r.stdout)
+        self.assertIn("Traceability", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
