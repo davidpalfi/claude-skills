@@ -10,7 +10,7 @@
     {
       "name": "dev-workflow",
       "source": "./plugins/dev-workflow",
-      "description": "Spec-driven workflow for coding projects: a planning skill for working out needs, requirements and the backlog with you; implementer and reviewer agents that build backlog items unattended; a dispatcher, a guard and refinement tools."
+      "description": "Spec-driven workflow for coding projects: a planning skill for working out needs, requirements and the backlog with you; implementer and reviewer agents that build backlog items unattended; a dispatcher that runs them in parallel worktrees, a gate and refinement tools."
     }
   ]
 }

@@ -96,8 +96,9 @@ def find_cycles(items):
 def validate(data):
     errors = []
     items = data["items"]
-    if "checks" in data and not is_str_list(data["checks"]):
-        errors.append('"checks" must be a list of commands')
+    for key in ("checks", "setup"):
+        if key in data and not is_str_list(data[key]):
+            errors.append(f'"{key}" must be a list of commands')
     ids = [i.get("id") for i in items if isinstance(i, dict)]
     seen = set()
     for n, item in enumerate(items):
@@ -117,6 +118,8 @@ def validate(data):
             errors.append(f"{label}: priority must be an integer")
         if "verify" in item and not is_str_list(item["verify"], allow_empty=False):
             errors.append(f"{label}: verify must be a non-empty list of steps")
+        if item.get("review", "always") not in ("always", "auto"):
+            errors.append(f"{label}: review must be \"always\" or \"auto\"")
         if "requirements" in item and not is_str_list(item["requirements"]):
             errors.append(f"{label}: requirements must be a list of ids")
         for field in ("scope", "notes", "title"):

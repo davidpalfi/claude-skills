@@ -14,7 +14,7 @@ Errors (exit 1): rules an agent must never break
 Warnings (exit 0): for the reviewer to judge
   - test files deleted or renamed
   - added lines in test files that skip or disable tests
-  - existing test files changed
+  - existing test files changed (said apart when lines were only added)
 
 Usage (from the project root):
   python3 tools/workflow/backlog_guard.py --base main
@@ -40,6 +40,7 @@ DEFAULT_PROTECTED = ["docs/brief.md", "docs/requirements.md", "tools/workflow/",
 AGENT_STATUSES = {"in_progress", "in_review", "needs_input", "blocked"}
 EDITABLE_FIELDS = {"status", "notes"}
 TEST_FILE = re.compile(r"(^test_.*|.*_test\.\w+$|.*\.(test|spec)\.\w+$|.*Tests?\.\w+$)")
+ONLY_ADDED = "lines only added to an existing test file: "
 TEST_DIRS = {"tests", "test", "__tests__", "spec"}
 SKIP_MARKERS = re.compile(
     r"@pytest\.mark\.(skip|xfail)|@unittest\.(skip|expectedFailure)|\bpytest\.skip\("
@@ -127,7 +128,9 @@ def check_tests(mb, changes):
         elif code == "R" and is_test_file(old):
             warnings.append(f"test file renamed: {old} -> {new}")
         elif code == "M" and is_test_file(new):
-            warnings.append(f"existing test file changed: {new} (check that no assertion was weakened)")
+            removed = git("diff", "--numstat", mb, "--", new).split("\t")[1:2]
+            warnings.append(f"{ONLY_ADDED}{new}" if removed == ["0"] else
+                            f"existing test file changed: {new} (check that no assertion was weakened)")
 
     def scan(path, lines):
         for line in lines:

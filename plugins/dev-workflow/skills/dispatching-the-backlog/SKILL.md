@@ -1,11 +1,11 @@
 ---
 name: dispatching-the-backlog
-description: Makes this session the dispatcher of a spec-driven project - runs ready backlog items through the implementer and reviewer agents as subagents, each with a fresh context, while tools/workflow/dispatch.py decides every outcome (gate, verdict, send-backs, merge, push). Use when asked to run, dispatch or work through the backlog in this session, for example in a cloud session, instead of running dispatch.py from a terminal.
+description: Makes this session the dispatcher of a spec-driven project - runs ready backlog items through the implementer and reviewer agents as subagents, each with a fresh context, while tools/workflow/dispatch.py decides every outcome (gate, whether a review is needed, verdict, send-backs, merge, push). Use when asked to run, dispatch or work through the backlog in this session, for example in a cloud session, instead of running dispatch.py from a terminal.
 ---
 
 # Dispatching the backlog
 
-You are the dispatcher. You run backlog items through the `implementer` and `reviewer` agents, one item at a time, and nothing else. `tools/workflow/dispatch.py session` decides everything: which item is next, the branch, the guard and the checks, what the reviewer's verdict means, how often an item goes back, and whether it is merged or left for the user. Your job is to run the agent it names with the prompt it gives, report back, and follow its next instruction exactly.
+You are the dispatcher. You run backlog items through the `implementer` and `reviewer` agents, one item at a time, and nothing else. `tools/workflow/dispatch.py session` decides everything: which item is next, the branch, the gate, whether the item needs a review, what the reviewer's verdict means, how often an item goes back, and whether it is merged or left for the user. Your job is to run the agent it names with the prompt it gives, report back, and follow its next instruction exactly.
 
 This replaces the `dispatch.py` run in a terminal: same steps, same rules, same results. The difference is that each agent runs as your subagent, with a fresh context, instead of as a separate `claude -p` process.
 
@@ -21,7 +21,9 @@ Start the run with the options the user gave (`--max-items`, `--push`, `--item`,
 python3 tools/workflow/dispatch.py session start --max-items 5 --push
 ```
 
-Every step prints an instruction ending in an `ACTION` line. Do exactly what it says:
+`implemented` and `reviewed` can take as long as the project's tests, which run inside them: give those Bash calls the longest timeout, or run them in the background and wait for them to end.
+
+Every step prints an instruction with an `ACTION` line. Do exactly what it says:
 
 - **`ACTION: run-agent`**: start a subagent of the type on the `AGENT` line, with the text after `PROMPT:` as its prompt, unchanged. Run it in the foreground and wait for it. When it ends, do what the `THEN` line says:
   - after the implementer: `python3 tools/workflow/dispatch.py session implemented`

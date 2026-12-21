@@ -2,14 +2,16 @@
 
 A spec-driven way to run coding projects: you work out the needs, requirements and backlog with Claude, and agents build the backlog items unattended.
 
+The split: you decide what must be true and how it is checked, scripts enforce it, and the agents choose how to get there. The agent prompts hold a goal, a finish line and limits, not a procedure.
+
 ## What's in it
 
 | Part | Name | Role |
 |---|---|---|
 | Skill | `planning-coding-projects` | You and your main session: repo setup, brief, requirements, backlog, refinement, running the agents. Installs the tools below into each project. |
-| Skill | `working-from-specs` | Shared rules every role loads: the needs → requirements → tests chain, file formats, statuses, Definition of Ready, Definition of Done. |
-| Agent | `implementer` | Builds one ready item: tests from the acceptance criteria first, then code, verify steps, hand-off to review. Never waits for answers; asks through `needs_input`. |
-| Agent | `reviewer` | Read-only. Reruns the checks, matches tests to acceptance criteria, looks for weakened tests and scope creep, and answers `VERDICT: APPROVE` or `CHANGES`. |
+| Skill | `working-from-specs` | The reference for the project files: the needs → requirements → tests chain, file formats, statuses, Definition of Ready, Definition of Done. |
+| Agent | `implementer` | Builds one ready item, a whole feature if need be, until the gate passes. Plans its own steps and may use subagents. Never waits for answers; asks through `needs_input`. |
+| Agent | `reviewer` | Read-only, with fresh eyes. Tries the behaviour against the acceptance criteria, looks for what the gate can't see (weak tests, bugs, scope creep), and answers `VERDICT: APPROVE` or `CHANGES`. |
 | Skill | `dispatching-the-backlog` | Makes a session the dispatcher: it runs the implementer and reviewer as subagents, each with a fresh context, while `dispatch.py session` decides every outcome. For cloud sessions, or any session you want to watch. |
 | Command | `/dev-workflow:refine` | Starts a backlog refinement session from the agenda. |
 | Command | `/dev-workflow:dispatch` | Starts the dispatching-the-backlog skill in this session. |
@@ -19,7 +21,8 @@ Tools copied into each project's `tools/workflow/`:
 
 | Script | What it does |
 |---|---|
-| `dispatch.py` | Runs ready items one at a time: branch → implementer → guard and checks → reviewer → merge, or back to the implementer (once by default), or to you. Keeps reviews to the item's scope: only "Must fix" findings send an item back, later rounds see only the fix commits, problems in untouched code become draft items, and disputes go to you. `dispatch.py session …` runs the same steps one at a time for a dispatcher session. |
+| `dispatch.py` | Runs ready items, one at a time or several in parallel worktrees (`--parallel`): branch → implementer → gate → reviewer (unless the item is low-risk) → gate again if main moved → merge, or back to the implementer (once by default), or to you. Keeps reviews to the item's scope: only "Must fix" findings send an item back, later rounds see only the fix commits, problems in untouched code become draft items, and disputes go to you. `dispatch.py session …` runs the same steps one at a time for a dispatcher session. |
+| `gate.py` | The finish line, for agents and dispatcher alike: the guard, the item's verify commands and the project's checks. Also decides whether a low-risk item can skip the reviewer. |
 | `backlog_guard.py` | Fails on changes agents may not make (requirements, backlog content, statuses, protected folders); warns the reviewer about deleted, skipped or changed tests. |
 | `next_task.py` | Validates the backlog (including dependency loops) and picks the next ready item. |
 | `set_status.py` | Changes one item's status and notes without touching anything else. |
@@ -47,7 +50,8 @@ Start the dispatcher before bed and find the backlog built in the morning. The d
 
 ### 1. Before you start: plan the work
 - **Get every item you want built to `ready`.** The dispatcher skips `draft` items and items whose `depends_on` aren't `done`.
-- **Keep items small.** One fresh session must finish each one; an item that runs out of turns ends up `blocked`.
+- **Make items whole features, not steps.** Every item costs a fresh implementer and usually a review, so many tiny ones waste time and context. What matters is that its criteria are clear and its verify steps prove it works.
+- **Mark small, low-stakes items `"review": "auto"`.** They merge on the gate alone if the change turns out small and leaves existing tests alone.
 - **Prefer a wide backlog to long dependency chains.** An item left at `needs_input` or `blocked` doesn't stop the run, but everything that depends on it waits until morning.
 - **Answer open questions now.** Anything an agent would have to ask you becomes `needs_input` and sits idle all night.
 
@@ -76,13 +80,14 @@ python3 tools/workflow/dispatch.py --dry-run
 Start the run in the background, with the Mac kept awake:
 
 ```bash
-caffeinate -i nohup python3 tools/workflow/dispatch.py --max-items 30 --push > ~/src/<project>-night.log 2>&1 &
+caffeinate -i nohup python3 tools/workflow/dispatch.py --max-items 30 --parallel 3 --push > ~/src/<project>-night.log 2>&1 &
 ```
 
 - **Write the log outside the clone.** A log file inside it is an untracked file, and the dispatcher refuses to start (exit code 2).
 - `caffeinate -i` keeps macOS from sleeping. Keep the machine plugged in. On Linux, use `systemd-inhibit` or turn off suspend.
 - `--push` pushes after each item, so you can follow progress on GitHub from your phone.
-- `--max-items` caps how many items the run takes on, and with it how much usage it spends: each item is a full implementer session plus a reviewer session.
+- `--parallel 3` works on up to three independent items at once, each in its own git worktree in `.worktrees/`. Leave it out for one at a time. Fresh worktrees have no installed dependencies or `.env`: list the commands that provide them under `"setup"` in `tasks/backlog.json`. Items that use the same port or database can get in each other's way.
+- `--max-items` caps how many items the run takes on, and with it how much usage it spends: each item is a full implementer session, and usually a reviewer session. Parallel runs reach your plan's limits sooner.
 - Make sure Claude Code is signed in and your plan has usage left: if it runs out mid-run, the run stops.
 
 ### 4. Follow the progress
@@ -132,11 +137,12 @@ Instead of the script in a terminal, a Claude Code session can be the dispatcher
 /dev-workflow:dispatch --max-items 5 --push
 ```
 
-The session runs each item's implementer and reviewer as subagents, so every agent starts with a fresh context. Between them it calls `dispatch.py session` steps, and those decide everything, exactly as a terminal run does: the branch, the guard and the checks, the verdict, the send-back cap, the merge and the push. The session can't merge an item the guard rejected or skip the round cap; it only runs the agents and passes on their answers.
+The session runs each item's implementer and reviewer as subagents, so every agent starts with a fresh context. Between them it calls `dispatch.py session` steps, and those decide everything, exactly as a terminal run does: the branch, the gate, whether to review, the verdict, the send-back cap, the merge and the push. The session can't merge an item the guard rejected or skip the round cap; it only runs the agents and passes on their answers.
 
 Differences from a terminal run:
+- It works on one item at a time; `--parallel` is for the terminal.
 - The agents run inside the session, with its permissions, so there's no trust check: if the session can run a command, so can they.
-- The implementer and reviewer stop after 150 and 60 turns (`maxTurns` in their definitions). `--timeout` (minutes per agent run) can't stop a running agent; an item whose agent took longer is left for you instead of going on.
+- The implementer and reviewer stop after 400 and 100 turns (`maxTurns` in their definitions). `--timeout` (minutes per agent run) can't stop a running agent; an item whose agent took longer is left for you instead of going on.
 - If the session ends mid-run, nothing is lost: each item ends with a commit. `dispatch.py session status` shows where a run stopped; a new session continues it, or starts again with `session start --restart`.
 
 For a cloud session:
@@ -150,7 +156,12 @@ The dispatcher runs Claude Code agents unattended: they edit files, run the comm
 - By default agents may edit files (`--permission-mode acceptEdits`); commands need allow rules in the project's `.claude/settings.json`. Keep those rules to the commands the project needs.
 - Use wider permissions (`--claude-args "--permission-mode bypassPermissions"`) only in an isolated container or VM.
 - Each agent run uses your Claude plan's usage. Start with `--dry-run`, then one item, and read the results before running more.
-- Review what gets merged. The guard and the reviewer agent reduce mistakes; they don't replace your judgment.
+- Items marked `"review": "auto"` can be merged without any review. Don't use it where a mistake would be costly.
+- Review what gets merged. The gate and the reviewer agent reduce mistakes; they don't replace your judgment.
+
+## Is it worth it?
+
+Compare before you trust the process: build one real feature with the dispatcher, and the same one in a single plain session given only the spec and the checks, each on its own branch. Compare the result, the time and the usage. If the plain session is as good for your kind of project, use fewer reviews or none. Do it again when a new model comes out: parts of this plugin exist to cover for things models couldn't do yet.
 
 ## Changes
 

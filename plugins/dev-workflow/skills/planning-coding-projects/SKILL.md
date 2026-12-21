@@ -5,7 +5,7 @@ description: Plans a spec-driven coding project with the user - sets up the GitH
 
 # Planning coding projects
 
-You work with the user, who decides what to build and how it will be checked. The implementer and reviewer agents then build it unattended, from what you write here. A vague item is where an agent guesses and builds the wrong thing, so this planning is where the user's time pays off most.
+You work with the user, who decides what to build and how it will be checked. The implementer and reviewer agents then build it unattended, from what you write here. A vague item is where an agent guesses and builds the wrong thing, so this planning is where the user's time pays off most. Say what must be true and how it is checked; leave how to build it to the implementer.
 
 **First load the working-from-specs skill**: it defines the file formats, statuses, Definition of Ready and Definition of Done used below.
 
@@ -28,8 +28,8 @@ Pick the part that fits:
 4. **Write `docs/requirements.md`** from the needs. Then **get the user to review the brief and requirements before anything else.** This is where their judgment matters most.
 5. **Write `docs/spec.md`** from [templates/spec.md](templates/spec.md): architecture, data model, interfaces, constraints, testing approach.
 6. **Install the workflow tools:** `mkdir -p tools/workflow && cp "${CLAUDE_SKILL_DIR}"/scripts/*.py tools/workflow/`. To update them later, copy again.
-7. **Write `tasks/backlog.json`.** Add the `checks` commands, and create a minimal skeleton (for example one smoke test) so every check passes before any work starts: an implementer stops as `blocked` if the tests fail before it changes anything, and some test runners fail when they find no tests. Write the items as `draft`, covering every requirement. Then go through them with the user against the Definition of Ready and set the ones that pass to `ready`. Run `python3 tools/workflow/next_task.py --check` and `python3 tools/workflow/trace.py`.
-8. **Create the remaining files:** `tasks/progress.md`, `tasks/lessons.md`, `README.md`, `CLAUDE.md` from [templates/CLAUDE.md](templates/CLAUDE.md), and `.claude/settings.json` (below).
+7. **Write `tasks/backlog.json`.** Add the `checks` commands, and create a minimal skeleton (for example one smoke test) so every check passes before any work starts: an implementer stops as `blocked` if the tests fail before it changes anything, and some test runners fail when they find no tests. Write the items as `draft`, covering every requirement. Make them feature-sized, not steps: one item, one outcome. Add `depends_on` where an item builds on another's code, and leave it out where it doesn't, so items can run in parallel. Suggest `"review": "auto"` for small items where a mistake is cheap. Add `setup` if the project needs installed dependencies. Then go through them with the user against the Definition of Ready and set the ones that pass to `ready`. Run `python3 tools/workflow/next_task.py --check` and `python3 tools/workflow/trace.py`.
+8. **Create the remaining files:** `README.md`, `CLAUDE.md` from [templates/CLAUDE.md](templates/CLAUDE.md), and `.claude/settings.json` (below).
 9. **Commit and push:** `git add -A`, `git commit -m "Project setup: needs, requirements, backlog, agent rules"`, and after the user confirms, `git push -u origin main`. Tell the user the repo URL and the first ready items.
 
 ### .claude/settings.json
@@ -60,7 +60,7 @@ Refinement is where the backlog and documents grow with the project. Agents only
 **When:** as soon as one of these happens, and otherwise weekly or every ~10 finished items:
 - fewer than ~3–5 items are `ready`;
 - an item went to `needs_input` or `blocked`;
-- an item ran out of review rounds or turns, or took more than one session (it's sliced badly);
+- an item ran out of review rounds or turns, or was sent back because its criteria were unclear;
 - the reviewer reported pre-existing problems (they arrive as `draft` items);
 - a milestone finished;
 - the user's needs changed.
@@ -68,12 +68,12 @@ Refinement is where the backlog and documents grow with the project. Agents only
 **How:**
 1. Run `python3 tools/workflow/agenda.py` and go through it with the user, one topic at a time.
 2. **Waiting items:** add the user's answer to the notes, then set the item back to `ready`, or rewrite or split it. Its work so far stays on branch `item/T-nnn`, and its reviews are in `tasks/reviews/T-nnn.md` on that branch.
-3. **Badly sliced items:** split them into smaller items; set the old one to `draft` with a note pointing to the new ones.
+3. **Items that got stuck:** look at why first. Unclear criteria need rewriting, not splitting. Split only if the item really held several outcomes; set the old one to `draft` with a note pointing to the new ones.
 4. **Drafts:** check each against the Definition of Ready with the user; set the ones that pass to `ready`. Drafts the dispatcher made from the reviewer's "Pre-existing" findings have no requirements or verify steps yet: decide whether each is worth doing, and fill them in or drop them.
 5. **New or changed needs:** update the brief, then the requirements (with the user's approval), then derive items. Mark dropped requirements `(withdrawn)`.
 6. **Gaps from trace.py:** a requirement with no item gets one; tests pointing at unknown requirements get fixed.
 7. **Priorities:** re-order so the ready queue holds what matters most next.
-8. **Lessons:** move lessons that keep coming up into `CLAUDE.md`; drop ones that no longer apply. If a lesson would apply to every project, suggest a change to the dev-workflow plugin itself.
+8. **Lessons:** put corrections that keep coming up into `CLAUDE.md`, or better, into a check that enforces them; drop ones that no longer apply. If a lesson would apply to every project, suggest a change to the dev-workflow plugin itself.
 9. **Milestone finished:** the user checks the result themselves (the human acceptance check that verify steps leave out). Record what they find as new items or requirement changes.
 10. **Commit** on main: `Refinement: <what changed>`.
 
@@ -83,20 +83,21 @@ Avoid editing items that are `in_progress` or `in_review` while the dispatcher r
 
 **With the dispatcher** (unattended):
 1. Use a separate clone that nobody edits while it runs. Open `claude` in it once and accept the trust prompt: in a folder Claude Code hasn't trusted, `.claude/settings.json` isn't applied, so the agents' commands are denied, and the dispatcher refuses to start. The Claude Code it calls needs the dev-workflow plugin; `.claude/settings.json` enables it once the folder is trusted.
-2. Start with `python3 tools/workflow/dispatch.py --dry-run` to see the next item, then `python3 tools/workflow/dispatch.py` for one item, or `--max-items 5`. `--push` pulls main before each item and pushes after each change, so the user sees results on GitHub.
+2. Start with `python3 tools/workflow/dispatch.py --dry-run` to see the next item, then `python3 tools/workflow/dispatch.py` for one item, or `--max-items 5`. `--parallel 3` works on three independent items at once, each in its own git worktree under `.worktrees/`; it uses your plan's limits up faster. Items that share a port, database or other outside resource can't run in parallel unless the project keeps them apart. `--push` pulls main before each item and pushes after each change, so the user sees results on GitHub.
 3. Agent runs accept file edits; commands need the allow rules in `.claude/settings.json`. A command without one is denied, not asked about: the dispatcher prints the denied commands after each run and adds them to the notes of an item the implementer could not finish. Add allow rules for the ones the work needs and set the item back to `ready`. Wider permissions (`--claude-args "--permission-mode bypassPermissions"`) belong only in an isolated container or VM.
 4. If Claude Code can't find the agents, check their names under `/agents` and pass them with `--implementer` and `--reviewer`.
-5. Limits keep runs from going on: an item is sent back to the implementer at most once (`--max-rounds`), and each run has a turn limit (`--implementer-turns 150`, `--reviewer-turns 60`) and a time limit (`--timeout 60` minutes). An item that hits one goes to you instead of looping.
+5. Limits keep runs from going on: an item is sent back to the implementer at most once (`--max-rounds`), and each run has a turn limit (`--implementer-turns 400`, `--reviewer-turns 100`) and a time limit (`--timeout 180` minutes). An item that hits one goes to you instead of looping.
 6. Logs are in `.git/dev-workflow/logs/`. Each run costs a full agent session, so start with a few items and look at the results before running more.
 
-**In a session** (cloud, or local with the user watching): use the dispatching-the-backlog skill (`/dev-workflow:dispatch --max-items 5 --push`). The session runs the agents as subagents and `dispatch.py session` decides every outcome, with the same rules as the script. Don't run the agents and merge by hand: that skips the guard and the round cap.
+**In a session** (cloud, or local with the user watching): use the dispatching-the-backlog skill (`/dev-workflow:dispatch --max-items 5 --push`). The session runs the agents as subagents and `dispatch.py session` decides every outcome, with the same rules as the script. Don't run the agents and merge by hand: that skips the gate and the round cap. A session works on one item at a time.
 
 After a run, the agenda (Part 2) shows what's waiting on the user.
 
 ## Updating a project to a newer plugin version
 1. Copy the tools again (Part 1 step 6).
-2. Compare the project's `CLAUDE.md` with [templates/CLAUDE.md](templates/CLAUDE.md) and bring over new sections and rules, such as "Workflow commands" (2.3.0), which stops a session from building items by hand when the plugin isn't loaded. Keep the project's own commands and conventions.
-3. Commit: `Update to dev-workflow <version>`.
+2. Compare the project's `CLAUDE.md` with [templates/CLAUDE.md](templates/CLAUDE.md) and bring over what changed. Keep the project's own commands and conventions.
+3. From 2.x to 3.0: `CLAUDE.md` is shorter, so replace its workflow sections instead of adding to them. Move what still matters in `tasks/lessons.md` to its Conventions, then delete `tasks/lessons.md` and `tasks/progress.md`. Merge drafts and ready items that are steps of one feature. Add `setup` to the backlog for `--parallel`. Check that every plain verify step is a command that ends by itself: the gate now runs them.
+4. Commit: `Update to dev-workflow <version>`.
 
 ## Upgrading from version 1
 

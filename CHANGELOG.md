@@ -1,5 +1,17 @@
 # Changelog
 
+## dev-workflow 3.0.0 (2026-12-21)
+Less procedure, more verification: current models plan their own steps, so the prompts say what must be true and the scripts check it.
+- **The gate** (`gate.py`): one command runs the guard, the item's verify commands and the checks. The implementer uses it as its finish line; the dispatcher runs the same thing. Verify commands used to be run only by the agents.
+- **Parallel items:** `dispatch.py --parallel N` works on independent items in separate git worktrees and merges them one by one. `"setup"` in the backlog lists commands that prepare a new worktree.
+- **Merging into a base that moved:** the base is merged into the item's branch and the gate runs again before the merge. Conflicts and failures go back to the implementer, then to a new review, instead of blocking the item. This also applies when a reused branch conflicts with main.
+- **Review by risk:** an item marked `"review": "auto"` can be merged without the reviewer. The script, not an agent, decides from the change itself.
+- **Shorter agents:** the implementer's fixed steps are gone; it gets a goal, a finish line and limits, and may use subagents. The reviewer tries the behaviour instead of rerunning checks. Neither loads the working-from-specs skill any more.
+- **Bigger items:** the guidance is one outcome per item, often a whole feature. Limits went up to match: 400 implementer turns, 100 reviewer turns, 180 minutes.
+- `tasks/progress.md` and `tasks/lessons.md` are gone: the backlog's notes, the reviews and git hold the state, and corrections go in `CLAUDE.md`. The CLAUDE.md template is about half as long.
+- `--push` no longer stops the run when someone else pushed to the base branch meanwhile.
+- To update a project, see "Updating a project to a newer plugin version" in the planning skill.
+
 ## Repository (2026-12-10, later)
 - The repository is public. The root README is a short catalog of the plugins; dev-workflow's manual moved to `plugins/dev-workflow/README.md`.
 

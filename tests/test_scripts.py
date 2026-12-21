@@ -22,7 +22,7 @@ from dispatch import AgentRun, command_parts, folder_trusted, is_allowed, merge_
 def item(iid, status="ready", priority=1, depends_on=None, requirements=None, **extra):
     data = {"id": iid, "title": f"Item {iid}", "requirements": requirements or ["REQ-001"],
             "priority": priority, "depends_on": depends_on or [], "status": status,
-            "verify": ["python3 -m unittest"], "notes": ""}
+            "verify": ["python3 -m compileall -q src"], "notes": ""}
     data.update(extra)
     return data
 
@@ -147,7 +147,7 @@ class SetStatusTest(ProjectTest):
         got = p.status("T-001")
         self.assertEqual(got["status"], "needs_input")
         self.assertEqual(got["notes"], "first\nWhich colour?")
-        self.assertEqual(got["verify"], ["python3 -m unittest"])
+        self.assertEqual(got["verify"], ["python3 -m compileall -q src"])
 
     def test_unknown_item_or_status(self):
         p = self.project([item("T-001")])
@@ -219,7 +219,7 @@ class GuardTest(ProjectTest):
         self.p.commit()
         r = self.guard()
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("existing test file changed: tests/test_existing.py", r.stdout)
+        self.assertIn("lines only added to an existing test file: tests/test_existing.py", r.stdout)
         self.assertIn("test skipped or disabled in tests/test_existing.py: @pytest.mark.skip", r.stdout)
         self.assertIn("test skipped or disabled in tests/test_new.py", r.stdout)
 
@@ -603,7 +603,7 @@ class DispatchTest(ProjectTest):
         p = self.project([item("T-001"), item("T-002", priority=2)])
         r = self.dispatch(p, "turn_limit_json", "--max-items", "2")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("ran out of turns (150)", p.status("T-001")["notes"])
+        self.assertIn("ran out of turns (400)", p.status("T-001")["notes"])
         self.assertEqual(p.status("T-002")["status"], "blocked")
 
     def test_denied_commands_are_reported_in_the_notes(self):
@@ -611,7 +611,7 @@ class DispatchTest(ProjectTest):
         r = self.dispatch(p, "denied")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("--output-format", self.calls("impl")[0]["args"])
-        self.assertIn("Start by loading the dev-workflow:working-from-specs skill", self.calls("impl")[0]["prompt"])
+        self.assertIn("gate.py T-001 --base main", self.calls("impl")[0]["prompt"])
         notes = p.status("T-001")["notes"]
         self.assertEqual(p.status("T-001")["status"], "blocked")
         self.assertIn("denied 2 command(s)", notes)
@@ -808,7 +808,7 @@ class SessionTest(ProjectTest):
         r = self.step(p, "implemented")
         self.assertEqual(self.action(r), "run-agent")
         self.assertIn("AGENT: dev-workflow:implementer", r.stdout)
-        self.assertIn("The reviewer asked for changes", r.stdout)
+        self.assertIn("was sent back", r.stdout)
         self.implement(p, "T-001", n=2)
         r = self.step(p, "implemented")
         self.assertEqual(self.action(r), "next")
@@ -876,6 +876,273 @@ class SessionTest(ProjectTest):
         r = self.step(p, "start")
         self.assertEqual(self.action(r), "done")
         self.assertIn("nothing ready", r.stdout)
+
+    def test_auto_item_is_merged_without_a_reviewer(self):
+        p = self.project([item("T-001", review="auto")])
+        self.step(p, "start")
+        self.implement(p, "T-001")
+        self.assertEqual(self.action(self.step(p, "implemented")), "next")
+        self.assertEqual(p.status("T-001")["status"], "done")
+        self.assertIn("No reviewer run", p.read("tasks/reviews/T-001.md"))
+
+    def test_base_moved_with_a_conflict_goes_back_and_is_reviewed_again(self):
+        p = self.project([item("T-001")])
+        self.step(p, "start")
+        p.write("src/shared.py", "a = 1\n")
+        self.implement(p, "T-001")
+        self.step(p, "implemented")
+        p.git("checkout", "-q", "main")
+        p.write("src/shared.py", "b = 2\n")
+        p.commit("someone else")
+        p.git("checkout", "-q", "item/T-001")
+        r = self.review(p, "VERDICT: APPROVE")
+        self.assertEqual(self.action(r), "run-agent")
+        self.assertIn("conflicts in: src/shared.py", r.stdout)
+        self.assertIn("<<<<<<<", p.read("src/shared.py"))
+        p.write("src/shared.py", "a = 1\nb = 2\n")
+        p.run("set_status.py", "T-001", "in_review")
+        p.commit("resolved")
+        r = self.step(p, "implemented")
+        self.assertIn("AGENT: dev-workflow:reviewer", r.stdout)
+        self.assertIn("it was approved before", r.stdout)
+        self.assertEqual(self.action(self.review(p, "VERDICT: APPROVE")), "next")
+        self.assertEqual(p.status("T-001")["status"], "done")
+        self.assertEqual(p.read("src/shared.py"), "a = 1\nb = 2\n")
+
+
+class GateTest(ProjectTest):
+    """gate.py, and which items may skip the reviewer."""
+
+    def branch(self, **extra):
+        p = self.project([item("T-001", **extra)])
+        p.git("checkout", "-q", "-b", "item/T-001")
+        return p
+
+    def reason(self, p):
+        code = ("import sys; sys.path.insert(0, 'tools/workflow'); import gate; "
+                "print(gate.review_reason('T-001', 'main', gate.run('T-001', 'main')))")
+        return subprocess.run([sys.executable, "-B", "-c", code], cwd=p.dir, capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    def small_change(self, p):
+        p.write("src/a.py", "x = 1\n")
+        p.write("tests/test_a.py", "def test_REQ001_a():\n    assert True\n")
+
+    def test_verify_commands_are_run_and_come_from_the_base(self):
+        p = self.branch(verify=["test -f src/a.py", "check: look at it"])
+        r = p.run("gate.py", "T-001")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("GATE: FAILED", r.stdout)
+        data = p.backlog()
+        data["items"][0]["verify"] = ["true"]
+        p.write_backlog(data)
+        r = p.run("gate.py", "T-001")
+        self.assertIn("FAILED: test -f src/a.py", r.stdout)
+        self.assertIn("verify changed", r.stdout)
+        p.git("checkout", "-q", "--", ".")
+        p.write("src/a.py", "x = 1\n")
+        self.assertEqual(p.run("gate.py", "T-001").returncode, 0)
+
+    def test_conflict_markers_fail(self):
+        p = self.branch()
+        p.write("notes.txt", "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n")
+        self.assertIn("conflict markers are left in: notes.txt", p.run("gate.py", "T-001").stdout)
+
+    def test_unknown_item(self):
+        self.assertEqual(self.branch().run("gate.py", "T-009").returncode, 2)
+
+    def test_auto_applies_only_to_small_clean_changes(self):
+        p = self.branch(review="auto")
+        self.small_change(p)
+        self.assertEqual(self.reason(p), "None")
+        p.write("tests/test_existing.py", p.read("tests/test_existing.py") + "\ndef test_more():\n    assert True\n")
+        self.assertEqual(self.reason(p), "None")
+        p.write("tests/test_existing.py", "def test_REQ001_existing():\n    pass\n")
+        self.assertIn("guard has a warning", self.reason(p))
+        p.git("checkout", "-q", "--", ".")
+        p.write("README.md", "line\n" * 300)
+        self.assertIn("lines outside tests", self.reason(p))
+        p.git("checkout", "-q", "--", ".")
+        os.remove(p.path("tests/test_a.py"))
+        self.assertIn("changes no test", self.reason(p))
+
+    def test_review_is_the_default_and_check_steps_need_one(self):
+        p = self.branch()
+        self.small_change(p)
+        self.assertIn("asks for a review", self.reason(p))
+        p = self.branch(review="auto", verify=["true", "check: look at it"])
+        self.small_change(p)
+        self.assertIn("not every verify step", self.reason(p))
+
+    def test_agents_cannot_change_the_review_setting(self):
+        p = self.branch()
+        self.small_change(p)
+        data = p.backlog()
+        data["items"][0]["review"] = "auto"
+        p.write_backlog(data)
+        self.assertEqual(p.run("gate.py", "T-001").returncode, 1)
+        self.assertIn("asks for a review", self.reason(p))
+
+
+PARALLEL_STUB = textwrap.dedent('''\
+    #!/usr/bin/env python3
+    """Stands in for Claude Code in parallel runs. Logs start and end times per call."""
+    import json, os, pathlib, re, subprocess, sys, time
+    args = sys.argv[1:]
+    prompt, agent = args[args.index("-p") + 1], args[args.index("--agent") + 1]
+    scenario, log = os.environ["STUB_SCENARIO"], pathlib.Path(os.environ["STUB_STATE"])
+    iid = re.search(r"item (T-[0-9]+)", prompt).group(1)
+    start = time.time()
+
+    def finish(text="ok", code=0):
+        name = f"{iid}-{agent}-{start}.json"
+        (log / name).write_text(json.dumps({"iid": iid, "agent": agent, "prompt": prompt, "cwd": os.getcwd(),
+                                            "start": start, "end": time.time()}))
+        print(text)
+        sys.exit(code)
+
+    if agent == "rev":
+        finish("VERDICT: APPROVE")
+    if scenario == "crash" and iid == "T-001":
+        finish("broken", 1)
+    if "merge of main into this branch is in progress" in prompt:
+        path = pathlib.Path("src/shared.py")
+        path.write_text("".join(l for l in path.read_text().splitlines(True) if l[0] not in "<=>"))
+    elif "was sent back" in prompt:
+        pathlib.Path("limit.txt").write_text("2")
+    else:
+        # Start together: every parallel worker is seen before any goes on.
+        (log / f"{iid}.started").write_text("")
+        want = int(os.environ.get("STUB_TOGETHER", "1"))
+        while len(list(log.glob("*.started"))) < want and time.time() - start < 15:
+            time.sleep(0.05)
+        tag = iid.replace("-", "")
+        pathlib.Path(f"src/{tag}.py").write_text("x = 1\\n")
+        pathlib.Path(f"tests/test_{tag}.py").write_text("def test_REQ001():\\n    assert True\\n")
+        if scenario == "conflict":
+            pathlib.Path("src/shared.py").write_text(f"{tag} = 1\\n")
+    subprocess.run([sys.executable, "tools/workflow/set_status.py", iid, "in_review"], check=True, capture_output=True)
+    subprocess.run(["git", "add", "-A"], check=True)
+    subprocess.run(["git", "commit", "-qm", iid + ": work"], check=True)
+    finish()
+''')
+
+
+class ParallelTest(ProjectTest):
+    """dispatch.py --parallel: items in worktrees, merged one at a time."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="dw-par-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.stub = os.path.join(self.tmp, "claude")
+        with open(self.stub, "w") as f:
+            f.write(PARALLEL_STUB)
+        os.chmod(self.stub, 0o755)
+
+    def dispatch(self, p, scenario, *args, together=2):
+        with open(os.path.join(self.tmp, ".claude.json"), "w") as f:
+            json.dump({"projects": {p.dir: {"hasTrustDialogAccepted": True}}}, f)
+        env = dict(os.environ, STUB_SCENARIO=scenario, STUB_STATE=self.tmp, CLAUDE_CONFIG_DIR=self.tmp,
+                   STUB_TOGETHER=str(together))
+        return p.run("dispatch.py", "--claude", self.stub, "--implementer", "impl", "--reviewer", "rev",
+                     "--parallel", "2", "--max-items", "5", *args, env=env)
+
+    def calls(self, agent):
+        calls = []
+        for name in os.listdir(self.tmp):
+            if f"-{agent}-" in name:
+                with open(os.path.join(self.tmp, name)) as f:
+                    calls.append(json.load(f))
+        return sorted(calls, key=lambda c: c["start"])
+
+    def assert_clean(self, p):
+        self.assertEqual(p.git("status", "--porcelain").stdout, "")
+        self.assertEqual(len(p.git("worktree", "list").stdout.splitlines()), 1)
+        self.assertEqual(p.git("branch", "--show-current").stdout.strip(), "main")
+
+    def test_independent_items_run_together_and_dependent_ones_wait(self):
+        p = self.project([item("T-001"), item("T-002"), item("T-003", depends_on=["T-001", "T-002"])])
+        r = self.dispatch(p, "approve")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual({i["status"] for i in p.backlog()["items"]}, {"done"}, r.stdout + r.stderr)
+        a, b, c = self.calls("impl")
+        self.assertLess(b["start"], a["end"])
+        self.assertEqual(c["iid"], "T-003")
+        self.assertTrue(a["cwd"].endswith(os.path.join(".worktrees", a["iid"])))
+        self.assertEqual(p.git("branch", "--format=%(refname:short)").stdout.split(), ["main"])
+        self.assert_clean(p)
+
+    def test_conflicting_items_are_reconciled_by_the_implementer(self):
+        p = self.project([item("T-001"), item("T-002")])
+        r = self.dispatch(p, "conflict")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(sorted(p.read("src/shared.py").split("\n")), ["", "T001 = 1", "T002 = 1"])
+        self.assertEqual({i["status"] for i in p.backlog()["items"]}, {"done"})
+        self.assertEqual(len(self.calls("impl")), 3)
+        self.assertEqual(len(self.calls("rev")), 3)
+        self.assert_clean(p)
+
+    def test_items_that_only_break_together_are_caught_before_the_merge(self):
+        check = ("python3 -c \"import glob,sys; sys.exit(len(glob.glob('src/T*.py')) > "
+                 "int(open('limit.txt').read()))\"")
+        p = self.project([item("T-001"), item("T-002")])
+        p.write("limit.txt", "1")
+        data = p.backlog()
+        data["checks"] = [check]
+        p.write_backlog(data)
+        p.commit("check")
+        r = self.dispatch(p, "approve")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual({i["status"] for i in p.backlog()["items"]}, {"done"}, r.stdout + r.stderr)
+        self.assertIn("no longer fits", r.stdout)
+        self.assertEqual(p.read("limit.txt"), "2")
+        self.assert_clean(p)
+
+    def test_a_failed_run_stops_new_items_but_lets_running_ones_finish(self):
+        p = self.project([item("T-001"), item("T-002"), item("T-003", priority=2)])
+        r = self.dispatch(p, "crash", together=1)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(p.status("T-001")["status"], "blocked")
+        self.assertEqual(p.status("T-002")["status"], "done")
+        self.assert_clean(p)
+
+    def test_setup_runs_in_the_worktree(self):
+        p = self.project([item("T-001", verify=["test -f local.cfg"])])
+        p.write(".gitignore", "local.cfg\n")
+        data = p.backlog()
+        data["setup"] = ['cp "$DEV_WORKFLOW_ROOT/local.cfg" .']
+        p.write_backlog(data)
+        p.commit("setup")
+        r = self.dispatch(p, "approve", together=1)
+        self.assertIn("setup command", p.status("T-001")["notes"])
+        self.assertEqual(p.status("T-001")["status"], "blocked", r.stdout + r.stderr)
+        p.write("local.cfg", "x")
+        data = p.backlog()
+        data["items"][0].update(status="ready", notes="")
+        p.write_backlog(data)
+        p.commit("again")
+        r = self.dispatch(p, "approve", together=1)
+        self.assertEqual(p.status("T-001")["status"], "done", r.stdout + r.stderr)
+
+    def test_push_survives_someone_elses_push(self):
+        p = self.project([item("T-001"), item("T-002")])
+        remote, other = os.path.join(self.tmp, "remote.git"), os.path.join(self.tmp, "other")
+        subprocess.run(["git", "clone", "-q", "--bare", p.dir, remote], check=True)
+        p.git("remote", "add", "origin", remote)
+        # A gate command that pushes to the remote stands in for a person doing so mid-run.
+        push = (f"test -d {other} || (git clone -q {remote} {other} && cd {other} && echo hi > note.md && "
+                "git add note.md && git -c user.name=o -c user.email=o@e commit -qm note && git push -q)")
+        data = p.backlog()
+        data["items"][0]["verify"] = [push]
+        p.write_backlog(data)
+        p.commit("push")
+        p.git("push", "-q", "origin", "main")
+        r = self.dispatch(p, "approve", "--push")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        p.git("fetch", "-q", "origin")
+        self.assertEqual(p.git("rev-parse", "main").stdout, p.git("rev-parse", "origin/main").stdout)
+        self.assertEqual(p.read("note.md"), "hi\n")
+        self.assertEqual({i["status"] for i in p.backlog()["items"]}, {"done"})
 
 
 class AgendaTest(ProjectTest):
