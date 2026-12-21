@@ -46,7 +46,7 @@ It makes the plugin available in every clone of the project and lets agents run 
     "allow": [
       "Bash(npm ci)", "Bash(npm test *)", "Bash(npm run lint *)",
       "Bash(git status *)", "Bash(git diff *)", "Bash(git log *)", "Bash(git show *)", "Bash(git add *)", "Bash(git commit *)",
-      "Bash(ls *)", "Bash(cat *)", "Bash(head *)", "Bash(tail *)", "Bash(wc *)", "Bash(grep *)", "Bash(pwd)",
+      "Bash(ls *)", "Bash(cat *)", "Bash(head *)", "Bash(tail *)", "Bash(wc *)", "Bash(grep *)", "Bash(pwd)", "Bash(printf *)",
       "Bash(python3 tools/workflow/*)"
     ]
   }

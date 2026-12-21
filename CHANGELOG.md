@@ -10,6 +10,7 @@ Less procedure, more verification: current models plan their own steps, so the p
 - **Bigger items:** the guidance is one outcome per item, often a whole feature. Limits went up to match: 400 implementer turns, 100 reviewer turns, 180 minutes.
 - `tasks/progress.md` and `tasks/lessons.md` are gone: the backlog's notes, the reviews and git hold the state, and corrections go in `CLAUDE.md`. The CLAUDE.md template is about half as long.
 - `--push` no longer stops the run when someone else pushed to the base branch meanwhile.
+- The report on denied commands points out that writing outside the project is always denied. The settings example allows `printf`, so the reviewer can make input files.
 - To update a project, see "Updating a project to a newer plugin version" in the planning skill.
 
 ## Repository (2026-12-10, later)

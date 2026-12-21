@@ -78,6 +78,8 @@ def run_command(cmd, timeout):
 
 def run(item_id, base="main", timeout=60, report=lambda line: None):
     """Run the gate. Raises GuardError when it can't be run."""
+    if subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], capture_output=True).returncode == 0:
+        raise GuardError("a merge is in progress: commit it first, then run the gate")
     data, item = base_backlog(base), base_item(item_id, base)
     errors, warnings = backlog_guard.check(base)
     failures = []

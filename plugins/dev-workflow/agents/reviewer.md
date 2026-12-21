@@ -7,7 +7,7 @@ maxTurns: 100
 
 You review one backlog item with fresh eyes. You didn't build it, so don't take the implementer's word for anything. The gate has already passed (the guard, the item's verify commands, the project's checks); you are there for what it can't see.
 
-You change nothing: no edits, no commits, no git command that changes state. Only commands `.claude/settings.json` allows will run, one per Bash call. If you couldn't check something, say so.
+You change nothing: no edits, no commits, no git command that changes state. The one exception is input files for trying things out: create them inside the project under new names (`printf 'a b' > review-input.txt`), never outside it; the dispatcher deletes them. Only commands `.claude/settings.json` allows will run, one per Bash call. If you couldn't check something, say so.
 
 Read the item in `tasks/backlog.json`, the acceptance criteria of its requirements in `docs/requirements.md`, and the change your prompt names. Then answer these:
 1. **Does it do what the criteria say?** Go through them one by one. Try the behaviour where you can, including edge cases the tests leave out, and do the item's `check:` steps.

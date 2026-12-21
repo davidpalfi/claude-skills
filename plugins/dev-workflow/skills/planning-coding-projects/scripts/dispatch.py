@@ -83,14 +83,15 @@ You are on branch {branch}, made from {base}. Its gate is `python3 tools/workflo
 
 FIX_PROMPT = """Backlog item {iid}: {title}, on branch {branch}, was sent back.
 Read "Round {round}" in {reviews}/{iid}.md and fix each finding under "Must fix", or dispute it in the \
-item's notes. Change nothing the findings don't require. The gate is \
-`python3 tools/workflow/gate.py {iid} --base {base}`."""
+item's notes. Change nothing the findings don't require. Once the gate, \
+`python3 tools/workflow/gate.py {iid} --base {base}`, passes, hand the item over again by setting it to in_review."""
 
 MERGE_PROMPT = """Backlog item {iid}: {title}, on branch {branch}, was approved, but {base} has moved since.
 A merge of {base} into this branch is in progress, with conflicts in: {files}.
 Resolve them so that both this item's behaviour and what is now on {base} keep working, `git add` the files \
-and commit. Don't start, abort or redo a merge. Change nothing else. The gate is \
-`python3 tools/workflow/gate.py {iid} --base {base}`."""
+and commit. Don't start, abort or redo a merge, and don't make unrelated changes. After that commit, run the gate, \
+`python3 tools/workflow/gate.py {iid} --base {base}`, and once it passes hand the item over again by setting it \
+to in_review."""
 
 REVIEW_PROMPT = """Review backlog item {iid}: {title}, on branch {branch}, round {round}.
 The change is `git diff {base}...HEAD`. Earlier rounds, if any, are in {reviews}/{iid}.md.
@@ -279,7 +280,8 @@ class AgentRun:
         if missing:
             text += f" Not covered by an allow rule in .claude/settings.json: {listing(missing)}."
         if covered:
-            text += (f" Denied although an allow rule covers them: {listing(covered)}. The allow rules "
+            text += (f" Denied although an allow rule covers them: {listing(covered)}. Do they write to a file "
+                     "outside the project? That is denied whatever the rules say. If not, the allow rules "
                      "were not applied: is this folder trusted in Claude Code (open `claude` here once and "
                      "accept), or does a deny or ask rule in your user or local settings override them?")
         return text + " The full commands are in the log."
